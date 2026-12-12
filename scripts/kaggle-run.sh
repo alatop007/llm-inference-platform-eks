@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
+# usage: kaggle-run.sh <kernel.py in kaggle/> <slug> [time limit in seconds]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="$HERE/../kaggle"
-SLUG="llm-wk5-sweep"
-# the API hands out a P100 unless asked. sweep.py exits at once if it still is not a T4.
+REPO="$(cd "$HERE/.." && pwd)"
+SRC="$REPO/kaggle"
+CODE="${1:?usage: kaggle-run.sh <kernel.py> <slug> [limit]}"
+SLUG="${2:?usage: kaggle-run.sh <kernel.py> <slug> [limit]}"
+LIMIT="${3:-${KAGGLE_TIMEOUT:-5400}}"
+[[ -f "$SRC/$CODE" ]] || { echo "no $SRC/$CODE" >&2; exit 1; }
+# the API hands out a P100 unless asked. each kernel exits at once if it still is not a T4.
 ACC="${KAGGLE_ACCELERATOR:-NvidiaTeslaT4}"
-LIMIT="${KAGGLE_TIMEOUT:-5400}"
 
 # `six` is imported by kaggle 2.2.5 and not declared, so a bare uvx run dies on import
 if command -v kaggle >/dev/null; then K=(kaggle); else
@@ -26,17 +30,24 @@ else
 fi
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-cp "$SRC/sweep.py" "$WORK/sweep.py"
-sed "s/__KAGGLE_USER__/$USER_NAME/" "$SRC/kernel-metadata.json.tmpl" > "$WORK/kernel-metadata.json"
+# a kernel is one file, so repo files it needs are inlined as base64 at push time
+python3 - "$SRC/$CODE" "$WORK/$CODE" "$REPO" <<'PY'
+import base64, pathlib, re, sys
+src, dst, repo = map(pathlib.Path, sys.argv[1:])
+inline = lambda m: base64.b64encode((repo / m.group(1)).read_bytes()).decode()
+dst.write_text(re.sub(r"__EMBED_B64:([\w./-]+)__", inline, src.read_text()))
+PY
+sed -e "s/__KAGGLE_USER__/$USER_NAME/" -e "s/__SLUG__/$SLUG/g" -e "s/__CODE_FILE__/$CODE/" \
+  "$SRC/kernel-metadata.json.tmpl" > "$WORK/kernel-metadata.json"
 python3 -c "import json,sys;json.load(open(sys.argv[1]))" "$WORK/kernel-metadata.json"
 
 REF="$USER_NAME/$SLUG"
-echo "pushing $REF (private, GPU on, accelerator $ACC, limit ${LIMIT}s)"
+echo "pushing $REF (private, accelerator $ACC, limit ${LIMIT}s)"
 "${K[@]}" kernels push -p "$WORK" --accelerator "$ACC" -t "$LIMIT" 2>&1 | tail -3
 
 # status strings look like KernelWorkerStatus.RUNNING, so match lowercase on the tail
-echo "polling every 30s, expect about 11 minutes"
-for _ in $(seq 120); do
+echo "polling every 30s"
+for _ in $(seq $(( LIMIT / 30 + 20 ))); do
   raw="$("${K[@]}" kernels status "$REF" 2>&1 | tr -d '\n')"
   low="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
   printf '  [%s] %s\n' "$(date +%H:%M:%S)" "${raw##*status }"
@@ -44,11 +55,11 @@ for _ in $(seq 120); do
   python3 -c "import time;time.sleep(30)"
 done
 
-OUT="${KAGGLE_OUT:-$SRC/out}"
+OUT="${KAGGLE_OUT:-$SRC/out/$SLUG}"
 mkdir -p "$OUT"
 "${K[@]}" kernels output "$REF" -p "$OUT" >/dev/null 2>&1 || true
-LOG="$(find "$OUT" -name "$SLUG.log" -newermt '-3 hours' | head -1)"
-[[ -n "$LOG" ]] || { echo "no log retrieved. check https://www.kaggle.com/code/$REF" >&2; exit 1; }
+LOG="$OUT/$SLUG.log"
+[[ -f "$LOG" ]] || { echo "no log retrieved. check https://www.kaggle.com/code/$REF" >&2; exit 1; }
 
 # the log is a json array of {stream,data} records, not plain text
 python3 - "$LOG" <<'PY'
