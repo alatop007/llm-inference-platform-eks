@@ -4,9 +4,9 @@ _Targets to be set once a baseline load test exists (Week 7)._
 
 | SLI | Target |
 |---|---|
-| p95 TTFT | — |
-| p95 ITL | — |
-| Availability | — |
+| p95 TTFT | tbd |
+| p95 ITL | tbd |
+| Availability | tbd |
 
 ## Error budget policy
 

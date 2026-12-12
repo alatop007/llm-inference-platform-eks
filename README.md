@@ -7,15 +7,15 @@ A production-shaped LLM inference platform on EKS: vLLM behind a model-router ga
 ```mermaid
 flowchart LR
     Client --> Gateway
-    Gateway --> vLLM1[vLLM replica — model A]
-    Gateway --> vLLM2[vLLM replica — model B]
+    Gateway --> vLLM1[vLLM replica, model A]
+    Gateway --> vLLM2[vLLM replica, model B]
     vLLM1 & vLLM2 --> Karpenter
     Karpenter --> GPUNode[gpu-spot NodePool]
     vLLM1 & vLLM2 -->|/metrics| Prometheus --> Grafana
     Prometheus --> KEDA --> Karpenter
 ```
 
-_Diagram is a placeholder — replace once the gateway and chart exist._
+_Placeholder diagram. Replaced once the gateway and chart exist._
 
 ## Quickstart
 
@@ -26,7 +26,7 @@ make down        # tear down workloads
 make destroy-check
 ```
 
-Nothing is implemented yet — this is Week 0 scaffolding.
+Nothing is implemented yet. This is scaffolding.
 
 ## Repo layout
 
@@ -48,7 +48,7 @@ docs/
 
 | Scenario | Throughput | p95 TTFT | Scale-out time | $/1M tokens |
 |---|---|---|---|---|
-| _pending_ | — | — | — | — |
+| _pending_ | | | | |
 
 ## Design decisions
 
