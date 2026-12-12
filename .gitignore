@@ -5,3 +5,5 @@
 *.pem
 .env
 __pycache__/
+kaggle/out/*
+!kaggle/out/.gitkeep
