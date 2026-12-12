@@ -1,0 +1,5 @@
+variant,model,disk_gb,load_gib,kv_tokens,linear_kernel,c1_tok_s,c16_tok_s,c16_ttft_p50_ms,c16_ttft_p95_ms,c16_tpot_p50_ms,quality_diff,quality_worse
+fp16,Qwen/Qwen2.5-3B-Instruct,6.17,5.78,182272,unquantized [w=float16],22.76,286.57,1481.94,2306.48,49.11,,
+awq,Qwen/Qwen2.5-3B-Instruct-AWQ,2.69,1.94,292864,MarlinLinearKernel,69.3,427.91,1600.04,2357.23,31.07,24,8
+gptq,Qwen/Qwen2.5-3B-Instruct-GPTQ-Int4,2.07,1.94,292864,MarlinLinearKernel,70.79,429.77,1514.92,2339.5,30.76,26,8
+fp8,RedHatAI/Qwen2.5-3B-Instruct-FP8-dynamic,4.02,3.22,256000,HummingFP8ScaledMMLinearKernel,52.65,390.74,1430.3,2108.09,34.69,30,30

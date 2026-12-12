@@ -1,0 +1,47 @@
+variant,id,grade,why
+awq,code-02,wrong,"ls without -l, awk prints an empty column"
+awq,code-03,wrong,"assumed hh:mm:ss, raises on 1h30m15s (fp16 raises too)"
+awq,code-05,wrong,no fix given
+awq,code-06,wrong,"readiness probe on /healthz, stock nginx 404s"
+awq,code-08,slightly worse,no per-part explanation
+awq,reason-07,wrong,"says a mebibyte is 1,024 bytes"
+awq,reason-10,wrong,"1.5 TB as 157,286,400 MB, 100x out"
+awq,format-03,wrong,Chinese inside the French translation
+gptq,code-02,wrong,lists the smallest files
+gptq,code-07,slightly worse,"returns tuples, not lists"
+gptq,code-08,slightly worse,"claims \d{1,3} matches 0 to 255"
+gptq,code-09,wrong,invented Go packages
+gptq,reason-08,slightly worse,"two sentences, three asked"
+gptq,reason-10,wrong,"1.5 TB as 157,380 MB"
+gptq,format-01,slightly worse,code fence around JSON-only answer
+gptq,format-06,wrong,says 17 is not prime
+fp8,code-01,wrong,output is 'lock' repeated to the token cap
+fp8,code-02,wrong,output is 'lock' repeated to the token cap
+fp8,code-03,wrong,output is 'lock' repeated to the token cap
+fp8,code-04,wrong,output is 'lock' repeated to the token cap
+fp8,code-05,wrong,output is 'lock' repeated to the token cap
+fp8,code-06,wrong,output is 'lock' repeated to the token cap
+fp8,code-07,wrong,output is 'lock' repeated to the token cap
+fp8,code-08,wrong,output is 'lock' repeated to the token cap
+fp8,code-09,wrong,output is 'lock' repeated to the token cap
+fp8,code-10,wrong,output is 'lock' repeated to the token cap
+fp8,reason-01,wrong,output is 'lock' repeated to the token cap
+fp8,reason-02,wrong,output is 'lock' repeated to the token cap
+fp8,reason-03,wrong,output is 'lock' repeated to the token cap
+fp8,reason-04,wrong,output is 'lock' repeated to the token cap
+fp8,reason-05,wrong,output is 'lock' repeated to the token cap
+fp8,reason-06,wrong,output is 'lock' repeated to the token cap
+fp8,reason-07,wrong,output is 'lock' repeated to the token cap
+fp8,reason-08,wrong,output is 'lock' repeated to the token cap
+fp8,reason-09,wrong,output is 'lock' repeated to the token cap
+fp8,reason-10,wrong,output is 'lock' repeated to the token cap
+fp8,format-01,wrong,output is 'lock' repeated to the token cap
+fp8,format-02,wrong,output is 'lock' repeated to the token cap
+fp8,format-03,wrong,output is 'lock' repeated to the token cap
+fp8,format-04,wrong,output is 'lock' repeated to the token cap
+fp8,format-05,wrong,output is 'lock' repeated to the token cap
+fp8,format-06,wrong,output is 'lock' repeated to the token cap
+fp8,format-07,wrong,output is 'lock' repeated to the token cap
+fp8,format-08,wrong,output is 'lock' repeated to the token cap
+fp8,format-09,wrong,output is 'lock' repeated to the token cap
+fp8,format-10,wrong,output is 'lock' repeated to the token cap

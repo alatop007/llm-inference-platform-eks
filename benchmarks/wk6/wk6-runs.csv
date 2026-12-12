@@ -1,0 +1,6 @@
+variant,model,status,ready_s,load_gib,kv_tokens,max_conc_4k,attn_backend,linear_kernel,linear_rows,prompts_answered,prompts_hit_cap,c1_tok_s,c1_tpot_p50_ms,c16_tok_s,c16_ttft_p50_ms,c16_ttft_p95_ms,c16_tpot_p50_ms,c16_itl_p95_ms
+fp16,Qwen/Qwen2.5-3B-Instruct,ok,180,5.78,182272,44.50,TRITON_ATTN,unquantized [w=float16],unquantized [w=float16] x146,30,11,22.76,43.29,286.57,1481.94,2306.48,49.11,45.93
+fp16-rerun,Qwen/Qwen2.5-3B-Instruct,ok,70,5.78,186368,45.50,TRITON_ATTN,unquantized [w=float16],unquantized [w=float16] x146,30,11,,,,,,,
+awq,Qwen/Qwen2.5-3B-Instruct-AWQ,ok,125,1.94,292864,71.50,TRITON_ATTN,MarlinLinearKernel,unquantized [w=float16] x2; MarlinLinearKernel x144,30,9,69.3,13.51,427.91,1600.04,2357.23,31.07,27.48
+gptq,Qwen/Qwen2.5-3B-Instruct-GPTQ-Int4,ok,120,1.94,292864,71.50,TRITON_ATTN,MarlinLinearKernel,unquantized [w=float16] x2; MarlinLinearKernel x144,30,8,70.79,13.29,429.77,1514.92,2339.5,30.76,27.3
+fp8,RedHatAI/Qwen2.5-3B-Instruct-FP8-dynamic,ok,170,3.22,256000,62.50,TRITON_ATTN,HummingFP8ScaledMMLinearKernel,unquantized [w=float16] x2; HummingFP8ScaledMMLinearKernel x144,30,30,52.65,18.12,390.74,1430.3,2108.09,34.69,31.76
