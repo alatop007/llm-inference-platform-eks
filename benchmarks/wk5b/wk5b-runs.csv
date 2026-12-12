@@ -1,0 +1,4 @@
+run,flags,status,kv_tokens,max_conc_8k,kv_blocks,weights_gib,activation_gib,graph_gib,graph_secs,suggested_kv_bytes,preemptions,output_tok_s,total_tok_s,ttft_p50_ms,ttft_p95_ms,tpot_p50_ms,tpot_p95_ms,itl_p50_ms,itl_p95_ms,e2el_p95_ms,completed,failed
+default,(defaults),ok,49664,6.06,776,5.54,0.98,0.51,17,6365512397,0,273.47,820.4,19602.57,31619.22,311.6,390.38,229.1,1524.43,59867.35,128,0
+eager,--enforce-eager,ok,57344,7.00,896,5.54,0.2,0.0,,7748163789,0,264.24,792.72,20439.83,33450.87,321.64,406.31,229.62,1608.25,61979.5,128,0
+seqs-16,--max-num-seqs 16,ok,54272,6.62,848,5.41,0.99,0.08,2,6959190221,0,208.55,625.65,40026.93,72574.42,56.33,65.02,46.27,49.82,78521.65,128,0
