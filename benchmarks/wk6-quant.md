@@ -4,8 +4,9 @@
 
 Kaggle Tesla T4, driver 580.178.04, vLLM 0.35.0, torch 2.14.0, `--dtype half --max-model-len 4096`,
 2026-12-12. `vllm bench serve` with random 512 in / 256 out, concurrency 1 (20 prompts) and 16
-(200 prompts). Quality: 30 prompts, one at a time, temperature 0, with code answers executed
-locally. Reproduce with `make kaggle-quant`. Raw files: `wk6/`, `quality/out/`.
+(200 prompts). Quality: 30 prompts, one at a time, temperature 0, plus an FP16 repeat.
+`make kaggle-quant` reproduces the Kaggle part, not the local code tests.
+See `quality/grades.csv` for recorded outcomes, not a full execution log. Raw files: `wk6/`, `quality/out/`.
 
 ## Results
 
@@ -27,9 +28,13 @@ locally. Reproduce with `make kaggle-quant`. Raw files: `wk6/`, `quality/out/`.
 - **Linear kernels (Transformers backend, `TRITON_ATTN`):** unquantized fp16
   (`unquantized [w=float16]`), Marlin (`MarlinLinearKernel`) for both int4 variants, and Humming
   (`HummingFP8ScaledMMLinearKernel`) for FP8.
-- **AWQ did not load its duplicate embeddings:** 1.94 GiB, same as GPTQ, despite downloading 619 MB more.
-- **Int4 costs quality:** AWQ had 6 worse (5 wrong, 1 slightly worse; 2 wrong on code) and GPTQ had
-  6 worse (2 wrong, 4 slightly worse; 0 wrong on code).
+- **AWQ and GPTQ each loaded 1.94 GiB.** AWQ was 619 MB larger on disk. The measured
+  allocations are consistent with not retaining a duplicate embedding, not proof of loader behaviour.
+- **Int4 versus FP16:** Both changed all ten code answers.
+  AWQ: 6/30 worse (5 wrong, 1 slightly worse); 3/10 code regressions (2 wrong, 1 slightly worse).
+  GPTQ: 6/30 worse (2 wrong, 4 slightly worse); 2/10 code regressions (0 wrong, 2 slightly worse).
+  Zero additional wrong code answers does not mean all GPTQ code worked.
+  FP16 and AWQ both failed `reason-07`. AWQ's additional false MiB definition counts as wrong.
 - **FP8 repeated `lock` on all 30 prompts on this setup; the cause is unknown.** It loaded and
   benchmarked with no errors, so health checks and latency SLOs would miss it.
 
@@ -39,7 +44,8 @@ locally. Reproduce with `make kaggle-quant`. Raw files: `wk6/`, `quality/out/`.
   repeat noise in that pass, not proof that quantization caused every difference.
 - "Worse" means worse than fp16 on that prompt. Shared failures (fp16 also fails `code-02`,
   `code-03`, `code-09`, `code-08` 256.0.0.1 rejection, and bloops) are excluded: `quality/grades.csv`.
-- 30 prompts, one pass, 256-token cap (8 to 11 cut per variant); code tests ran verbatim.
+- Hits at the 256-token cap, out of 30: FP16 11, repeat 11, AWQ 9, GPTQ 8, FP8 30.
+  A complete function can precede a truncated explanation.
 
 ## Also seen
 
