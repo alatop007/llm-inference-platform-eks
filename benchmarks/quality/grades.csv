@@ -1,20 +1,16 @@
 variant,id,grade,why
-awq,code-02,wrong,"ls without -l, awk prints an empty column"
-awq,code-03,wrong,"assumed hh:mm:ss, raises on 1h30m15s (fp16 raises too)"
-awq,code-05,wrong,no fix given
-awq,code-06,wrong,"readiness probe on /healthz, stock nginx 404s"
-awq,code-08,slightly worse,no per-part explanation
-awq,reason-07,wrong,"says a mebibyte is 1,024 bytes"
-awq,reason-10,wrong,"1.5 TB as 157,286,400 MB, 100x out"
-awq,format-03,wrong,Chinese inside the French translation
-gptq,code-02,wrong,lists the smallest files
-gptq,code-07,slightly worse,"returns tuples, not lists"
-gptq,code-08,slightly worse,"claims \d{1,3} matches 0 to 255"
-gptq,code-09,wrong,invented Go packages
-gptq,reason-08,slightly worse,"two sentences, three asked"
-gptq,reason-10,wrong,"1.5 TB as 157,380 MB"
-gptq,format-01,slightly worse,code fence around JSON-only answer
-gptq,format-06,wrong,says 17 is not prime
+awq,code-05,wrong,"tested last([1,2,3],0) and last([1,2,3],2): no fix given (fp16 fix passes both: [] and [2, 3])"
+awq,code-06,wrong,"kind test (nginx:1.27, port 80): 0/2 Ready, readiness probe on /healthz got HTTP 404 (/ got 200; fp16 reached 2/2 Ready on /)"
+awq,code-08,slightly worse,"tested 255.0.0.1 and 256.0.0.1: both match in all three; explanation omits per-part breakdown and falsely claims 0-255 validation (fp16 says 1 to 3 digits)"
+awq,reason-07,wrong,"says a mebibyte is 1,024 bytes (fp16 stayed accurate on KB to TB before token cap)"
+awq,reason-10,wrong,"1.5 TB as 157,286,400 MB, 100x out (fp16 got 1572864 MB)"
+awq,format-03,wrong,"Chinese characters inside the French translation (fp16 gave French only)"
+gptq,code-07,slightly worse,"tested [[1,3],[2,6],[8,10]]: returns [(1, 6), (8, 10)], values match but uses tuples instead of lists (fp16 returns [[1, 6], [8, 10]])"
+gptq,code-08,slightly worse,"tested 255.0.0.1 and 256.0.0.1: both match in all three; explanation falsely claims \d{1,3} matches 0 to 255 (fp16 says 1 to 3 digits)"
+gptq,reason-08,slightly worse,"two sentences, three asked (fp16 wrote three)"
+gptq,reason-10,wrong,"1.5 TB as 157,380 MB, 10x out (fp16 got 1572864 MB)"
+gptq,format-01,slightly worse,"code fence around JSON-only answer (fp16 returned bare JSON)"
+gptq,format-06,wrong,"says 17 is not prime (NO vs fp16 YES)"
 fp8,code-01,wrong,output is 'lock' repeated to the token cap
 fp8,code-02,wrong,output is 'lock' repeated to the token cap
 fp8,code-03,wrong,output is 'lock' repeated to the token cap
