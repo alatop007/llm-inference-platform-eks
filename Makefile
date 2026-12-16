@@ -24,3 +24,11 @@ kaggle-sweep:
 
 kaggle-quant:
 	@bash scripts/kaggle-run.sh quant.py llm-wk6-quant 7200
+
+.PHONY: models-upload cold-start
+
+models-upload:
+	@bash scripts/models-upload.sh
+
+cold-start:
+	@bash scripts/cold-start.sh

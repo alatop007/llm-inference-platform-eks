@@ -7,3 +7,5 @@
 __pycache__/
 kaggle/out/*
 !kaggle/out/.gitkeep
+.r2.env
+.r2-upload.env

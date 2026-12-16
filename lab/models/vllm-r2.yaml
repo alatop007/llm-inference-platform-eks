@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: vllm-r2
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  volumes:
+    - name: models
+      emptyDir: {}
+    - name: shm
+      emptyDir: {medium: Memory, sizeLimit: 1Gi}
+  initContainers:
+    - name: pull-model
+      image: amazon/aws-cli:2.43.7
+      imagePullPolicy: Never
+      args: ["s3", "sync", "s3://models/Qwen2.5-0.5B-Instruct/7ae557604adf67be50417f59c2c2f167def9a775/", "/models/Qwen2.5-0.5B-Instruct", "--only-show-errors"]
+      envFrom:
+        - secretRef: {name: r2-creds}
+      env:
+        - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+      volumeMounts:
+        - {name: models, mountPath: /models}
+  containers:
+    - name: vllm
+      image: vllm/vllm-openai-cpu:v0.35.0-x86_64
+      imagePullPolicy: Never
+      args: ["/models/Qwen2.5-0.5B-Instruct", "--dtype", "auto", "--max-model-len", "2048", "--host", "0.0.0.0", "--port", "8000"]
+      env:
+        - {name: VLLM_CPU_KVCACHE_SPACE, value: "1"}
+        - {name: VLLM_CPU_OMP_THREADS_BIND, value: "nobind"}
+        - {name: OMP_NUM_THREADS, value: "4"}
+        - {name: HF_HOME, value: /models/hf}
+        - {name: HF_HUB_OFFLINE, value: "1"}
+      ports:
+        - containerPort: 8000
+      readinessProbe:
+        httpGet: {path: /health, port: 8000}
+        periodSeconds: 2
+        timeoutSeconds: 2
+      resources:
+        requests: {cpu: "4", memory: 4Gi}
+        limits: {memory: 8Gi}
+      volumeMounts:
+        - {name: models, mountPath: /models}
+        - {name: shm, mountPath: /dev/shm}
