@@ -1,59 +1,71 @@
 # llm-inference-platform-eks
 
-A production-shaped LLM inference platform on EKS: vLLM behind a model-router gateway, autoscaling on inference-native signals (queue depth, KV-cache pressure), full observability, and cost-per-token accounting.
+vLLM inference on Kubernetes, heading to EKS: a model-router gateway, autoscaling on queue depth
+and KV-cache pressure, observability and cost per token.
 
-## Architecture
+**Status:** the measurements and two kind pod manifests exist. The Helm chart, gateway, Terraform
+and monitoring are not built yet, and `make up`, `down`, `load-test` and `destroy-check` only
+print a TODO.
+
+## Results so far
+
+All on free hardware.
+
+| Question | Result | Details |
+|---|---|---|
+| How far does batching go? (Llama-3.1-8B AWQ, T4, 128 requests) | 159 tok/s at `--max-num-seqs 8`, 273 at the default | [kv-cache-math](docs/deep-dives/kv-cache-math.md) |
+| fp16, AWQ, GPTQ or FP8? (Qwen2.5-3B, T4) | int4 is 1.5x fp16 at concurrency 16; 6 of 30 answers got worse; FP8 output was broken | [report](benchmarks/wk6-quant.md), [matrix](docs/deep-dives/quantization.md) |
+| R2 or Hugging Face for cold starts? (Qwen2.5-0.5B, kind, CPU) | no winner: median 204 s and 217 s | [report](benchmarks/wk6-coldstart.md) |
+
+No format met a 1.5 s p95 TTFT target at concurrency 16.
+
+## Run it
+
+Kaggle T4 runs need a Kaggle API token. See [kaggle/README.md](kaggle/README.md).
+
+```bash
+make kaggle-sweep    # batching sweep
+make kaggle-quant    # quantization comparison
+```
+
+The cold-start test needs Docker, kind, kubectl, the AWS CLI, the `hf` CLI and a private
+Cloudflare R2 bucket called `models`. Put a read and write token in `.r2-upload.env` and a
+read-only token in `.r2.env`, both mode 600, four lines each:
+
+```
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+AWS_ENDPOINT_URL_S3=https://<account-id>.r2.cloudflarestorage.com
+AWS_DEFAULT_REGION=auto
+```
+
+```bash
+make models-upload   # copy the pinned model to R2 and check names and sizes
+make cold-start      # six pod starts on a throwaway kind cluster, about 25 minutes
+```
+
+The vLLM pods are limited to 8 GiB. `make cold-start` will not overwrite
+`benchmarks/wk6-coldstart.csv`, so move it aside first.
+
+## Target architecture
 
 ```mermaid
 flowchart LR
     Client --> Gateway
-    Gateway --> vLLM1[vLLM replica, model A]
-    Gateway --> vLLM2[vLLM replica, model B]
-    vLLM1 & vLLM2 --> Karpenter
-    Karpenter --> GPUNode[gpu-spot NodePool]
-    vLLM1 & vLLM2 -->|/metrics| Prometheus --> Grafana
-    Prometheus --> KEDA --> Karpenter
+    Gateway --> A[vLLM, model A]
+    Gateway --> B[vLLM, model B]
+    A & B -->|/metrics| Prometheus --> Grafana
+    Prometheus --> KEDA -->|replicas| A & B
+    KEDA -.->|pending pods| Karpenter --> GPU[GPU spot nodes]
 ```
 
-_Placeholder diagram. Replaced once the gateway and chart exist._
-
-## Quickstart
-
-```bash
-make up          # provision cluster + deploy vllm + gateway
-make load-test   # run llmperf against the endpoint
-make down        # tear down workloads
-make destroy-check
-```
-
-Nothing is implemented yet. This is scaffolding.
-
-## Repo layout
+## Layout
 
 ```
-terraform/       vpc, eks, karpenter, irsa
-charts/vllm/      vLLM helm chart
-gateway/          model-name router (OpenAI-compatible)
-keda/             scaledobjects
-monitoring/       dashboards json, prometheusrules
-benchmarks/       csv results + plots + methodology.md
-docs/
-  slo.md          latency/availability SLOs + error budget policy
-  runbooks/        symptom → cause → fix
-  deep-dives/      routing tier, KV-cache math, etc.
-  decisions/       ADRs
+benchmarks/   results, plots, reports
+docs/         deep dives, SLOs (targets still to be set)
+kaggle/       free T4 experiments
+lab/          kind config and pod manifests
+scripts/      one script per make target
+charts/ gateway/ keda/ monitoring/ terraform/   empty for now
 ```
-
-## Benchmarks
-
-| Scenario | Throughput | p95 TTFT | Scale-out time | $/1M tokens |
-|---|---|---|---|---|
-| _pending_ | | | | |
-
-## Design decisions
-
-ADRs land in `docs/decisions/` as they're made.
-
-## Cost notes
-
-Everything under `make up` is 💰. Nothing runs overnight; NodePool GPU limits stay capped; `make destroy-check` runs before closing the laptop.
