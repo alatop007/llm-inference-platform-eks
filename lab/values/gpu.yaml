@@ -1,0 +1,8 @@
+gpu: true
+image: ""
+pullPolicy: IfNotPresent
+dtype: half
+maxLen: 4096
+cpu: "2"
+memory: 6Gi
+limit: 10Gi

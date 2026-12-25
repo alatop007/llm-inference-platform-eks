@@ -1,0 +1,6 @@
+model:
+  name: Qwen2.5-1.5B-Instruct
+  alias: chat
+  revision: ""
+memory: 6Gi
+limit: 12Gi
