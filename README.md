@@ -64,7 +64,7 @@ flowchart LR
 
 ```
 benchmarks/   results, plots, reports
-docs/         deep dives, SLOs (targets still to be set)
+docs/         deep dives, SLOs and error budget
 kaggle/       free T4 experiments
 lab/          kind config and pod manifests
 scripts/      one script per make target
