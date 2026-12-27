@@ -65,9 +65,12 @@ flowchart LR
 
 ```
 benchmarks/   results, plots, reports
-docs/         deep dives, SLOs and error budget
+docs/         deep dives, SLOs, error budget, autoscaling
 kaggle/       free T4 experiments
 lab/          kind config and pod manifests
 scripts/      one script per make target
-charts/ gateway/ keda/ monitoring/ terraform/   empty for now
+charts/       the vLLM Helm chart, with autoscaling
+gateway/      routes by model name
+monitoring/   dashboard and scrape config
+terraform/    EKS, tested but never applied
 ```

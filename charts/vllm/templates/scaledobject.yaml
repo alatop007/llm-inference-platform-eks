@@ -1,0 +1,38 @@
+{{- with .Values.autoscale }}
+{{- if .enabled }}
+{{- if not $.Values.maxSeqs }}
+{{- fail "autoscale needs maxSeqs: without a cap vLLM runs everything at once and the queue stays empty" }}
+{{- end }}
+{{- $pods := printf "namespace=%q,service=%q" $.Release.Namespace $.Release.Name }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $.Release.Name }}
+spec:
+  scaleTargetRef: {name: {{ $.Release.Name }}}
+  minReplicaCount: 1
+  maxReplicaCount: {{ .max }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown: {stabilizationWindowSeconds: {{ .scaleDownSeconds }}}
+  triggers:
+    - type: prometheus
+      name: queue
+      metadata:
+        serverAddress: {{ .prometheus }}
+        query: sum(vllm:num_requests_waiting{ {{- $pods -}} })
+        threshold: {{ .queue | quote }}
+        # A missing metric is an error, not an empty queue.
+        ignoreNullValues: "false"
+    - type: prometheus
+      name: kv-cache
+      # Value, not the default AverageValue: a percentage must not be split across replicas.
+      metricType: Value
+      metadata:
+        serverAddress: {{ .prometheus }}
+        query: max(vllm:kv_cache_usage_perc{ {{- $pods -}} })
+        threshold: {{ .kv | quote }}
+        ignoreNullValues: "false"
+{{- end }}
+{{- end }}

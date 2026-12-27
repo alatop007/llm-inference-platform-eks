@@ -8,3 +8,12 @@ maxLen: 2048
 cpu: "4"
 memory: 4Gi
 limit: 8Gi
+# Most requests vLLM runs at once. The rest wait, and the wait is what autoscaling reads.
+maxSeqs: null
+autoscale:
+  enabled: false
+  max: 2
+  queue: 5
+  kv: 0.85
+  scaleDownSeconds: 300
+  prometheus: http://prometheus-operated.monitoring.svc:9090

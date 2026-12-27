@@ -10,7 +10,9 @@ kind: Deployment
 metadata:
   name: {{ .Release.Name }}
 spec:
+  {{- if not .Values.autoscale.enabled }}
   replicas: {{ .Values.replicas }}
+  {{- end }}
   progressDeadlineSeconds: 1200
   selector:
     matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}}
@@ -58,6 +60,10 @@ spec:
             - {{ .Values.dtype | quote }}
             - --max-model-len
             - {{ .Values.maxLen | quote }}
+            {{- with .Values.maxSeqs }}
+            - --max-num-seqs
+            - {{ . | quote }}
+            {{- end }}
             - --host
             - "0.0.0.0"
             - --port
