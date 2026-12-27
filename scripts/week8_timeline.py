@@ -69,9 +69,13 @@ def snapshot(items, release):
 
 
 def prom(base, query):
+    """Blank when there is no data or Prometheus is unreachable. A dropped port-forward must not end the run."""
     url = base + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
-    with urllib.request.urlopen(url, timeout=5) as r:
-        result = json.load(r)["data"]["result"]
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            result = json.load(r)["data"]["result"]
+    except OSError:
+        return ""
     return float(result[0]["value"][1]) if result else ""
 
 
@@ -91,30 +95,39 @@ def main():
     kinds = "deploy,hpa,pods"
     if subprocess.check_output([*kubectl, "api-resources", "--api-group=karpenter.sh", "-o", "name"]).strip():
         kinds += ",nodeclaims.karpenter.sh"
-    start, last, log = time.monotonic(), {}, Log()
+    start, last, queue, log = time.monotonic(), {}, None, Log()
     begun = datetime.now(timezone.utc).replace(microsecond=0)
     with open(a.out, "x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["utc", "seconds", *queries, "wanted", "replicas", "ready", "nodes"])
-        while (t := time.monotonic() - start) < a.seconds:
-            row = {k: prom(a.prometheus, q) for k, q in queries.items()}
-            items = json.loads(subprocess.check_output(
-                [*kubectl, "-n", a.namespace, "get", kinds, "-o", "json"]))["items"]
-            state, pods, claims = snapshot(items, a.release)
-            row |= state
-            now = datetime.now(timezone.utc)
-            w.writerow([now.strftime("%H:%M:%S"), round(t), *row.values()])
-            f.flush()
-            log.see("node", claims, NODE, now)
-            log.see("pod", pods, POD, now)
-            if last and bool(row["waiting"]) != bool(last["waiting"]):
-                log.note(now, f"queue: {row['waiting'] or 0:.0f} waiting")
-            if last and row["wanted"] != last["wanted"]:
-                log.note(now, f"replicas wanted: {last['wanted']} to {row['wanted']}")
-            if row != last:
-                print(f"{t:4.0f}s", " ".join(f"{k}={v}" for k, v in row.items()), flush=True)
-                last = row
-            time.sleep(2)
+        try:
+            while (t := time.monotonic() - start) < a.seconds:
+                row = {k: prom(a.prometheus, q) for k, q in queries.items()}
+                got = subprocess.run([*kubectl, "--request-timeout=10s", "-n", a.namespace, "get", kinds, "-o", "json"],
+                                     stdout=subprocess.PIPE)
+                if got.returncode:
+                    time.sleep(2)
+                    continue
+                items = json.loads(got.stdout)["items"]
+                state, pods, claims = snapshot(items, a.release)
+                row |= state
+                now = datetime.now(timezone.utc)
+                w.writerow([now.strftime("%H:%M:%S"), round(t), *row.values()])
+                f.flush()
+                log.see("node", claims, NODE, now)
+                log.see("pod", pods, POD, now)
+                if row["waiting"] != "":  # blank is a missing reading, not an empty queue
+                    if queue is not None and bool(row["waiting"]) != bool(queue):
+                        log.note(now, f"queue: {row['waiting']:.0f} waiting")
+                    queue = row["waiting"]
+                if last and row["wanted"] != last["wanted"]:
+                    log.note(now, f"replicas wanted: {last['wanted']} to {row['wanted']}")
+                if row != last:
+                    print(f"{t:4.0f}s", " ".join(f"{k}={v}" for k, v in row.items()), flush=True)
+                    last = row
+                time.sleep(2)
+        except KeyboardInterrupt:
+            pass  # Ctrl-C ends the recording early and still prints the steps
     print()
     for when, what in log.since(begun):
         print(f"{when:%H:%M:%S} +{(when - begun).total_seconds():.0f}s {what}")

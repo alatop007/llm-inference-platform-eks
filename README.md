@@ -51,6 +51,13 @@ make cold-start      # six pod starts on a throwaway kind cluster, about 25 minu
 The vLLM pods are limited to 8 GiB. `make cold-start` will not overwrite
 `benchmarks/wk6-coldstart.csv`, so move it aside first.
 
+Before spending anything on EKS, check the account. This is read-only: GPU quota, Spot prices, the EKS
+version and the node image.
+
+```bash
+AWS_PROFILE=... scripts/week8-preflight.sh
+```
+
 ## Target architecture
 
 ```mermaid

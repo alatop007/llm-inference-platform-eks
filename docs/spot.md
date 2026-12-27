@@ -31,13 +31,21 @@ With one replica there is nothing to take over: calls fail until the new pod has
 Creating it interrupts nothing. Both the experiment and its role are limited to instances tagged
 `SpotDrill`, a tag only the [GPU node class](../lab/eks/ec2nodeclass.yaml) sets.
 
-Have two replicas serving, on two nodes. The first command only picks a target, so check it is the
-right instance before running the second:
+Have two replicas serving, on two nodes, with calls running so there is something to lose:
 
 ```bash
+python scripts/week8_load.py load.jsonl --at-once 24 --tokens 512   # needs httpx. Ctrl-C prints the count
+```
+
+AWS picks one tagged instance at random, and picks again on every run. So a dry run doesn't tell you
+which one goes. Check that everything with the tag is a GPU node of yours, then dry run, then the real
+one:
+
+```bash
+aws ec2 describe-instances --filters Name=tag:SpotDrill,Values=llm-w7 Name=instance-state-name,Values=running \
+  --query 'Reservations[].Instances[].InstanceId'
 id=TEMPLATE_ID   # terraform output spot_drill_template_id
 aws fis start-experiment --experiment-template-id $id --experiment-options actionsMode=skip-all
-aws fis list-experiment-resolved-targets --experiment-id EXPERIMENT_ID
 aws fis start-experiment --experiment-template-id $id
 ```
 

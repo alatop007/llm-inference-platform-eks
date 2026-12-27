@@ -12,6 +12,7 @@ spec:
     - tags: {karpenter.sh/discovery: llm-w7}
   blockDeviceMappings:
     - deviceName: /dev/xvda
-      ebs: {volumeSize: 80Gi, volumeType: gp3, deleteOnTermination: true}
+      # gp3 starts at 125 MB/s, slow for unpacking a 10 GB image
+      ebs: {volumeSize: 80Gi, volumeType: gp3, throughput: 400, deleteOnTermination: true}
   # terraform/spot-drill.tf can only interrupt instances with SpotDrill
   tags: {Project: llm-inference-platform-eks, ManagedBy: karpenter, SpotDrill: llm-w7}

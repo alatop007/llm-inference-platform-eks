@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from scripts.week8_timeline import NODE, POD, Log, snapshot
+from scripts.week8_timeline import NODE, POD, Log, prom, snapshot
 
 
 def at(clock):
@@ -49,6 +49,10 @@ def test_a_queue_that_empties_twice_is_logged_twice():
     for clock in ("22:01:00", "22:05:00"):
         log.note(at(clock), "queue: 0 waiting")
     assert len(log.since(at("22:00:00"))) == 2
+
+
+def test_a_dropped_prometheus_forward_gives_a_blank_reading():
+    assert prom("http://127.0.0.1:1", "up") == ""
 
 
 def test_only_this_release_is_counted():

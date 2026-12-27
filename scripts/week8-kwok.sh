@@ -52,7 +52,7 @@ case ${1:-} in
     refused=
     for _ in {1..20}; do
       refused=$(kubectl -n gpu-check get events --field-selector reason=FailedScheduling \
-        -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' | grep -m1 'exceed limits' || true)
+        -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' | awk '/exceed limits/ && !seen++' || true)
       [[ -n $refused ]] && break
       sleep 1
     done

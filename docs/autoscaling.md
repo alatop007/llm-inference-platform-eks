@@ -85,6 +85,9 @@ with nobody waiting. The second trigger, KV cache above 85%, is for that case. I
   wrong for a percentage.
 - **`stabilizationWindowSeconds`, not `cooldownPeriod`.** `cooldownPeriod` only applies when scaling to
   zero. The lab uses 60 s, the chart default is 300 s.
+- **Turn it on after the model is serving.** Helm 4's `--wait` waits for the ScaledObject too, and that
+  stays in error until vLLM has metrics. Installed together, Helm timed out with the pod already Ready.
+  Install with `--set maxSeqs=8`, then add `autoscale.yaml`. The pod doesn't restart.
 - **No `replicas` in the Deployment.** Otherwise every `helm upgrade` resets the count.
 
 ## Limits
