@@ -56,6 +56,20 @@ So with two models running, neither can scale out.
 
 This says nothing about Spot capacity, quota, IAM, image pulls or the GPU driver. Those need AWS.
 
+## The second replica has to get calls
+
+At first it got none. The gateway kept its connections open and reused them, and a connection stays on
+the pod it first reached. Fake engines, 16 calls at once, not streaming:
+
+| Gateway | Calls to the new replica | Median time |
+|---|---|---|
+| Reuses connections | 0 of 56, in two runs | 4.0 s, no change |
+| New connection per call | 53 of 93, then 42 of 87 | 4.0 s to 2.0 s |
+
+Streaming calls spread either way, because the gateway closes those connections itself. So did plain
+calls above 20 open connections, by accident, which is how a heavier test missed this. Every phase:
+[wk8-spread.csv](../benchmarks/wk8-spread.csv). Run it with `scripts/week8-spread.sh OUT_DIR 16`.
+
 ## Queue depth is not cache pressure
 
 The queue counts requests. The KV cache counts tokens. Many short requests build a queue while the

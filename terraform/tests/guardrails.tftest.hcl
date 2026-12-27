@@ -128,3 +128,34 @@ run "dedicated_non_disposable_registry" {
     error_message = "Check the gateway repository name and empty-before-destroy rule."
   }
 }
+
+run "spot_drill_hits_one_tagged_gpu_node" {
+  command = plan
+  assert {
+    condition = (
+      one(aws_fis_experiment_template.spot_drill.target).selection_mode == "COUNT(1)" &&
+      one(aws_fis_experiment_template.spot_drill.target).resource_type == "aws:ec2:spot-instance"
+    )
+    error_message = "The drill must pick exactly one Spot instance."
+  }
+  assert {
+    condition = alltrue([for t in one(aws_fis_experiment_template.spot_drill.target).resource_tag :
+    lookup(yamldecode(file("../lab/eks/ec2nodeclass.yaml")).spec.tags, t.key, "") == t.value])
+    error_message = "The drill looks for a tag that lab/eks/ec2nodeclass.yaml does not put on GPU nodes."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.spot_drill.policy).Statement[0].Condition.StringEquals ==
+      { "aws:ResourceTag/SpotDrill" = "llm-w7" }
+    )
+    error_message = "The drill's role may only interrupt instances tagged SpotDrill."
+  }
+}
+
+run "karpenter_hears_spot_notices" {
+  command = plan
+  assert {
+    condition     = contains(keys(module.karpenter.event_rules), "spot_interrupt")
+    error_message = "No EventBridge rule sends Spot interruption notices to Karpenter's queue."
+  }
+}

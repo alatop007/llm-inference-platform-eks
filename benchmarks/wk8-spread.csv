@@ -1,0 +1,25 @@
+gateway,run,calls,phase,first,second,failed,median_s,last_call_to_leaving_pod_s
+reuses connections,1,plain,one replica,48,0,0,4.0,
+reuses connections,1,plain,two replicas,56,0,0,4.0,
+reuses connections,1,plain,first one leaving,43,50,1,4.0,10.9
+reuses connections,1,stream,one replica,48,0,0,4.0,
+reuses connections,1,stream,two replicas,49,42,0,2.0,
+reuses connections,1,stream,first one leaving,0,88,0,4.0,-0.5
+reuses connections,2,plain,one replica,48,0,0,4.0,
+reuses connections,2,plain,two replicas,56,0,0,4.0,
+reuses connections,2,plain,first one leaving,48,48,0,4.0,10.5
+reuses connections,2,stream,one replica,48,0,0,4.0,
+reuses connections,2,stream,two replicas,46,39,0,2.0,
+reuses connections,2,stream,first one leaving,7,94,0,4.0,0.6
+new connection per call,1,plain,one replica,48,0,0,4.0,
+new connection per call,1,plain,two replicas,40,53,0,2.0,
+new connection per call,1,plain,first one leaving,9,93,0,4.0,0.6
+new connection per call,1,stream,one replica,48,0,0,4.0,
+new connection per call,1,stream,two replicas,43,49,0,2.0,
+new connection per call,1,stream,first one leaving,11,92,0,4.0,0.6
+new connection per call,2,plain,one replica,48,0,0,4.0,
+new connection per call,2,plain,two replicas,45,42,0,2.0,
+new connection per call,2,plain,first one leaving,7,96,0,4.0,0.5
+new connection per call,2,stream,one replica,48,0,0,4.0,
+new connection per call,2,stream,two replicas,49,38,0,2.0,
+new connection per call,2,stream,first one leaving,0,96,0,4.0,-1.5

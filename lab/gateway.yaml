@@ -12,7 +12,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: gateway
-          image: week7-gateway:local1
+          image: week7-gateway:local2
           imagePullPolicy: IfNotPresent
           ports:
             - {name: http, containerPort: 8080}

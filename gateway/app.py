@@ -27,7 +27,10 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         timeout = httpx.Timeout(180, connect=5, pool=5)
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False, transport=transport) as client:
+        # A kept connection stays on one pod, so calls would never reach a new replica.
+        limits = httpx.Limits(max_connections=100, max_keepalive_connections=0)
+        async with httpx.AsyncClient(timeout=timeout, limits=limits, trust_env=False,
+                                     transport=transport) as client:
             app.state.client = client
             yield
 

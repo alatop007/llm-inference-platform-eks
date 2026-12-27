@@ -8,6 +8,7 @@ import anyio
 import httpx
 import pytest
 import uvicorn
+from fastapi import FastAPI, Request
 from gateway import app as gw
 
 PATH = "/v1/chat/completions"
@@ -118,3 +119,17 @@ def test_streams_before_finish(disconnect):
         assert events.closed.wait(3)
         outcome = "cancelled" if disconnect else "complete"
         assert f'week7_requests_total{{model="small",outcome="{outcome}"}} 1.0' in c.get("/metrics").text
+
+
+def test_every_call_opens_a_new_connection(monkeypatch):
+    # A reused connection stays on the pod it first reached, so a new replica would get nothing.
+    model = FastAPI()
+
+    @model.post(PATH)
+    async def port(request: Request):
+        return {"port": request.client.port}
+
+    with serve(model) as url:
+        monkeypatch.setitem(gw.TARGETS, "small", url)
+        with client(gw.create_app()) as c:
+            assert len({c.post(PATH, json={"model": "small"}).json()["port"] for _ in range(3)}) == 3
