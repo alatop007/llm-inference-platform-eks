@@ -3,9 +3,8 @@
 vLLM inference on Kubernetes, heading to EKS: a model-router gateway, autoscaling on queue depth
 and KV-cache pressure, observability and cost per token.
 
-**Status:** the measurements and two kind pod manifests exist. The Helm chart, gateway, Terraform
-and monitoring are not built yet, and `make up`, `down`, `load-test` and `destroy-check` only
-print a TODO.
+**Status:** the Helm chart, gateway and monitoring run on kind. Terraform is not built yet, and
+`make lab-up`, `up`, `down`, `load-test` and `destroy-check` only print a TODO.
 
 ## Results so far
 
@@ -17,8 +16,9 @@ All on free hardware.
 | fp16, AWQ, GPTQ or FP8? (Qwen2.5-3B, T4) | int4 is 1.5x fp16 at concurrency 16; 6 of 30 answers got worse; FP8 output was broken | [report](benchmarks/wk6-quant.md), [matrix](docs/deep-dives/quantization.md) |
 | R2 or Hugging Face for cold starts? (Qwen2.5-0.5B, kind, CPU) | no winner: median 204 s and 217 s | [report](benchmarks/wk6-coldstart.md) |
 | Does deleting the pod cut off its answer? (Qwen2.5-0.5B, kind, CPU) | no, 5 of 5 finished; new calls fail for about 4.5 minutes with one replica | [report](benchmarks/wk7-drain.md) |
+| How many requests at once can a T4 serve? (Qwen2.5-1.5B, fp16) | 8, with p95 TTFT at 854 ms; 16 missed the 1.5 s target in 2 of 3 runs | [report](benchmarks/wk7-serving.md) |
 
-No format met a 1.5 s p95 TTFT target at concurrency 16.
+None of the 3B formats met a 1.5 s p95 TTFT target at concurrency 16.
 
 ## Run it
 

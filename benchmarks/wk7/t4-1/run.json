@@ -1,0 +1,55 @@
+{
+  "utc": "2026-12-27T17:32:08.888261+00:00",
+  "mode": "t4",
+  "card": "Tesla T4, 15360 MiB, 580.178.04",
+  "packages": {
+    "vllm": "0.35.0",
+    "torch": "2.14.0",
+    "transformers": "5.25.1",
+    "huggingface-hub": "2.8.0"
+  },
+  "python": "3.13.16 (main, Oct  1 2026, 15:40:24) [GCC 13.3.0]",
+  "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+  "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+  "serve": [
+    "/tmp/venv/bin/vllm",
+    "serve",
+    "/root/.cache/huggingface/hub/models--Qwen--Qwen2.5-1.5B-Instruct/snapshots/989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "--served-model-name",
+    "chat",
+    "--dtype",
+    "half",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8000",
+    "--shutdown-timeout",
+    "90",
+    "--max-model-len",
+    "4096"
+  ],
+  "load": [
+    "/tmp/venv/bin/vllm",
+    "bench",
+    "serve",
+    "--backend",
+    "openai",
+    "--model",
+    "/root/.cache/huggingface/hub/models--Qwen--Qwen2.5-1.5B-Instruct/snapshots/989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "--tokenizer",
+    "/root/.cache/huggingface/hub/models--Qwen--Qwen2.5-1.5B-Instruct/snapshots/989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "--served-model-name",
+    "chat",
+    "--base-url",
+    "http://127.0.0.1:8000",
+    "--endpoint",
+    "/v1/completions"
+  ],
+  "caps": [
+    1,
+    4,
+    8,
+    16
+  ],
+  "prompts_per_cap": 100
+}

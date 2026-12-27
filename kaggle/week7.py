@@ -101,6 +101,13 @@ def measure(prefix, out, concurrencies, num_prompts, alias="chat", url=None):
               "output tok/s:", row["output_throughput"], "both below target:", met, flush=True)
 
 
+def check_port(port):
+    with socket.socket() as sock:
+        # Without this, the last server's closed connections block the port for 60 s.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+
+
 def ready(url, proc, alias):
     deadline = time.monotonic() + (900 if proc else 30)
     while time.monotonic() < deadline:
@@ -176,8 +183,7 @@ def run(args):
     proc = None
     try:
         if local:
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", port))
+            check_port(port)
             with (args.out / "server.log").open("x") as log:
                 proc = subprocess.Popen(engine, stdout=log, stderr=subprocess.STDOUT)
         ready(url, proc, alias)

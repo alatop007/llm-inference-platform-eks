@@ -1,3 +1,4 @@
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -103,3 +104,20 @@ vllm:external_prefix_cache_hits_total{engine="0",model_name="chat"} 7.0
         week7.parse_counters(text)
     text += 'vllm:prefix_cache_hits_total{engine="0",model_name="chat"} 512.0\n'
     assert week7.parse_counters(text) == (51200, 512)
+
+
+def test_port_check_ignores_a_stopped_server_but_not_a_running_one():
+    def listen():
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        return server, server.getsockname()[1]
+    server, port = listen()
+    with socket.create_connection(("127.0.0.1", port)) as client:
+        server.accept()[0].close()
+        client.recv(1)
+    with pytest.raises(OSError):
+        week7.check_port(port)
+    server.close()
+    week7.check_port(port)
