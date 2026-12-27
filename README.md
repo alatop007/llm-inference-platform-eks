@@ -16,6 +16,7 @@ All on free hardware.
 | How far does batching go? (Llama-3.1-8B AWQ, T4, 128 requests) | 159 tok/s at `--max-num-seqs 8`, 273 at the default | [kv-cache-math](docs/deep-dives/kv-cache-math.md) |
 | fp16, AWQ, GPTQ or FP8? (Qwen2.5-3B, T4) | int4 is 1.5x fp16 at concurrency 16; 6 of 30 answers got worse; FP8 output was broken | [report](benchmarks/wk6-quant.md), [matrix](docs/deep-dives/quantization.md) |
 | R2 or Hugging Face for cold starts? (Qwen2.5-0.5B, kind, CPU) | no winner: median 204 s and 217 s | [report](benchmarks/wk6-coldstart.md) |
+| Does deleting the pod cut off its answer? (Qwen2.5-0.5B, kind, CPU) | no, 3 of 3 finished; new calls fail until the new pod is up | [report](benchmarks/wk7-drain.md) |
 
 No format met a 1.5 s p95 TTFT target at concurrency 16.
 
