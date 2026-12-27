@@ -49,4 +49,8 @@ See `quality/grades.csv` for recorded outcomes, not a full execution log. Raw fi
 
 ## Also seen
 
+20 of the 200 prompts at concurrency 16 had already run at concurrency 1 on the same server, so the
+prefix cache helped the start of each run. Every variant got the same help, and it can only make the
+numbers at 16 look better.
+
 The fp16 rerun reported 186,368 KV tokens against 182,272, a 2% swing with identical flags.
