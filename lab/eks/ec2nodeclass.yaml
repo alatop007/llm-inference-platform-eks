@@ -1,0 +1,16 @@
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata: {name: gpu}
+spec:
+  role: __NODE_ROLE__
+  amiFamily: AL2023
+  amiSelectorTerms:
+    - id: __NVIDIA_AMI__
+  subnetSelectorTerms:
+    - tags: {karpenter.sh/discovery: llm-w7}
+  securityGroupSelectorTerms:
+    - tags: {karpenter.sh/discovery: llm-w7}
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs: {volumeSize: 80Gi, volumeType: gp3, deleteOnTermination: true}
+  tags: {Project: llm-inference-platform-eks, ManagedBy: karpenter}

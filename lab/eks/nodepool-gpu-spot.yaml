@@ -1,0 +1,22 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata: {name: gpu-spot}
+spec:
+  template:
+    metadata:
+      labels: {workload: gpu}
+    spec:
+      requirements:
+        - {key: node.kubernetes.io/instance-type, operator: In, values: [g5.xlarge]}
+        - {key: karpenter.sh/capacity-type, operator: In, values: [spot]}
+        - {key: kubernetes.io/arch, operator: In, values: [amd64]}
+      taints:
+        - {key: nvidia.com/gpu, effect: NoSchedule}
+      nodeClassRef: {group: karpenter.k8s.aws, kind: EC2NodeClass, name: gpu}
+      expireAfter: 4h
+  limits:
+    cpu: "8"
+    nvidia.com/gpu: "2"
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m

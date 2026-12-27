@@ -1,22 +1,25 @@
-.PHONY: lab-up up down destroy-check load-test kaggle-sweep kaggle-quant
+.PHONY: lab-up plan up down destroy-check load-test kaggle-sweep kaggle-quant
 
-# GPU Day #2 needs A10G/bf16 for the flagship TTFT numbers: make up GPU_INSTANCE_TYPE=g5.xlarge
-GPU_INSTANCE_TYPE ?= g4dn.xlarge
+# The laptop holds one model at a time. On a bigger host: make lab-up LAB_MODELS="small chat"
+LAB_MODELS ?= small
+KIND = kind-llm-w7
 
 lab-up:
-	@echo "TODO: kind + fake-gpu-operator + vllm cpu chart + gateway + keda + monitoring (free daily driver)"
+	@test "$$(kubectl config current-context)" = $(KIND) || { echo 'kubectl is not on $(KIND)' >&2; exit 1; }
+	@kubectl --context $(KIND) -n week7 get secret r2-creds -o name
+	@for m in $(LAB_MODELS); do \
+	  helm --kube-context $(KIND) -n week7 upgrade --install vllm-$$m charts/vllm -f lab/values/$$m-cpu.yaml --wait --timeout 20m || exit 1; \
+	done
+	@kubectl --context $(KIND) -n week7 apply -f lab/gateway.yaml
+	@kubectl --context $(KIND) -n week7 rollout status deployment/gateway --timeout=3m
+	@kubectl --context $(KIND) -n monitoring apply -f monitoring/servicemonitors.yaml
 
-up:
-	@echo "TODO: terraform apply: VPC + EKS + Karpenter on $(GPU_INSTANCE_TYPE) spot; helm install vllm chart + gateway (GPU Day only)"
-
-down:
-	@echo "TODO: helm uninstall workloads / terraform destroy"
-
-destroy-check:
-	@echo "TODO: assert no EC2/EKS-billable resources remain"
+plan up down destroy-check:
+	@bash scripts/week7-cloud.sh $@
 
 load-test:
-	@echo "TODO: run llmperf against the gateway endpoint"
+	@case "$$ROUTE" in direct|gateway) ;; *) echo 'Set ROUTE=direct or gateway' >&2; exit 1;; esac
+	@"$${VLLM_PY:?}" kaggle/week7.py "$$ROUTE" "$${CHAT_REV:?}" "$${OUT:?}" --caps $${CAPS:?}
 
 # free Kaggle T4 runs: push a private kernel, poll, fetch to kaggle/out/<slug>/. see kaggle/README.md
 kaggle-sweep:

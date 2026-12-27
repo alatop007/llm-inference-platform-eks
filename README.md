@@ -3,8 +3,9 @@
 vLLM inference on Kubernetes, heading to EKS: a model-router gateway, autoscaling on queue depth
 and KV-cache pressure, observability and cost per token.
 
-**Status:** the Helm chart, gateway and monitoring run on kind. Terraform is not built yet, and
-`make lab-up`, `up`, `down`, `load-test` and `destroy-check` only print a TODO.
+**Status:** the Helm chart, gateway and monitoring run on kind. The EKS Terraform passes its tests
+against a mock AWS provider but has never been applied. `make up` creates paid AWS resources, and
+asks you to type a confirmation first.
 
 ## Results so far
 
