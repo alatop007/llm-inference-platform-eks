@@ -18,6 +18,7 @@ All on free hardware.
 | R2 or Hugging Face for cold starts? (Qwen2.5-0.5B, kind, CPU) | no winner: median 204 s and 217 s | [report](benchmarks/wk6-coldstart.md) |
 | Does deleting the pod cut off its answer? (Qwen2.5-0.5B, kind, CPU) | no, 5 of 5 finished; new calls fail for about 4.5 minutes with one replica | [report](benchmarks/wk7-drain.md) |
 | How many requests at once can a T4 serve? (Qwen2.5-1.5B, fp16) | 8, with p95 TTFT at 854 ms; 16 missed the 1.5 s target in 2 of 3 runs | [report](benchmarks/wk7-serving.md) |
+| How fast does a queue turn into a new node? (KEDA and Karpenter, simulated node) | 8 s to order it, 93 s until the replica lands on it | [autoscaling](docs/autoscaling.md) |
 
 None of the 3B formats met a 1.5 s p95 TTFT target at concurrency 16.
 
@@ -67,7 +68,7 @@ flowchart LR
 benchmarks/   results, plots, reports
 docs/         deep dives, SLOs, error budget, autoscaling
 kaggle/       free T4 experiments
-lab/          kind config and pod manifests
+lab/          kind config, pod manifests, simulated nodes
 scripts/      one script per make target
 charts/       the vLLM Helm chart, with autoscaling
 gateway/      routes by model name

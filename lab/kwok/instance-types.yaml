@@ -1,0 +1,33 @@
+# The two machine sizes the simulated cloud can sell. Prices are placeholders:
+# Karpenter only uses them to pick the cheapest match.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kwok-instance-types, namespace: kube-system}
+data:
+  types.json: |
+    [
+      {
+        "name": "g5.xlarge", "architecture": "amd64", "operatingSystems": ["linux"],
+        "resources": {"cpu": "4", "memory": "16Gi", "ephemeral-storage": "100Gi", "pods": "58", "nvidia.com/gpu": "1"},
+        "offerings": [
+          {"Price": 0.5, "Available": true, "Requirements": [
+            {"key": "karpenter.sh/capacity-type", "operator": "In", "values": ["spot"]},
+            {"key": "topology.kubernetes.io/zone", "operator": "In", "values": ["us-east-1a"]}]},
+          {"Price": 1.0, "Available": true, "Requirements": [
+            {"key": "karpenter.sh/capacity-type", "operator": "In", "values": ["on-demand"]},
+            {"key": "topology.kubernetes.io/zone", "operator": "In", "values": ["us-east-1a"]}]}
+        ]
+      },
+      {
+        "name": "c6i.2xlarge", "architecture": "amd64", "operatingSystems": ["linux"],
+        "resources": {"cpu": "8", "memory": "16Gi", "ephemeral-storage": "100Gi", "pods": "58"},
+        "offerings": [
+          {"Price": 0.15, "Available": true, "Requirements": [
+            {"key": "karpenter.sh/capacity-type", "operator": "In", "values": ["spot"]},
+            {"key": "topology.kubernetes.io/zone", "operator": "In", "values": ["us-east-1a"]}]},
+          {"Price": 0.34, "Available": true, "Requirements": [
+            {"key": "karpenter.sh/capacity-type", "operator": "In", "values": ["on-demand"]},
+            {"key": "topology.kubernetes.io/zone", "operator": "In", "values": ["us-east-1a"]}]}
+        ]
+      }
+    ]

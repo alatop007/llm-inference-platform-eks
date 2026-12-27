@@ -1,4 +1,4 @@
-"""Record a scale-out: queue, replicas and pod stages, every 2 s, into a CSV."""
+"""Record a scale-out: queue, replicas, pods and Karpenter nodes, every 2 s, into a CSV."""
 import argparse
 import csv
 import json
@@ -8,26 +8,46 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-STAGES = (("scheduled", "PodScheduled"), ("model fetched", "Initialized"), ("ready", "Ready"))
+POD = {"PodScheduled": "scheduled", "Initialized": "model fetched", "Ready": "ready"}
+NODE = {"Launched": "launched", "Registered": "joined", "Initialized": "usable"}
 
 
 def parse(ts):
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-def pod_stages(pod):
-    """Seconds from pod creation to each stage it has reached."""
-    born = parse(pod["metadata"]["creationTimestamp"])
-    done = {c["type"]: c for c in pod["status"].get("conditions", []) if c["status"] == "True"}
-    return {name: int((parse(done[kind]["lastTransitionTime"]) - born).total_seconds())
-            for name, kind in STAGES if kind in done}
+class Log:
+    """First time each step was reached. Kept here because a pod takes its history with it."""
 
+    def __init__(self):
+        self.steps, self.alive = {}, {}
 
-def why_pending(pod):
-    for c in pod["status"].get("conditions", []):
-        if c["type"] == "PodScheduled" and c["status"] == "False":
-            return c.get("message", "").split(". ")[0]
-    return ""
+    def add(self, when, what, detail=""):
+        self.steps.setdefault(what, (when, what + detail))
+
+    def note(self, when, what):
+        """For things that can happen more than once."""
+        self.steps[when, what] = when, what
+
+    def see(self, kind, items, stages, now):
+        names = {i["metadata"]["name"] for i in items}
+        for name in self.alive.get(kind, set()) - names:
+            self.add(now, f"{kind} {name} gone")
+        self.alive[kind] = names
+        for i in items:
+            who = f"{kind} {i['metadata']['name']}"
+            self.add(parse(i["metadata"]["creationTimestamp"]), f"{who} created")
+            order = [*stages]
+            for c in sorted(i.get("status", {}).get("conditions", []),
+                            key=lambda c: order.index(c["type"]) if c["type"] in stages else len(order)):
+                when = parse(c["lastTransitionTime"]) if c.get("lastTransitionTime") else now
+                if c["type"] in stages and c["status"] == "True":
+                    self.add(when, f"{who} {stages[c['type']]}")
+                elif c["type"] == "PodScheduled" and c["status"] == "False":
+                    self.add(when, f"{who} pending", ": " + c.get("message", "").split(". ")[0])
+
+    def since(self, start):
+        return sorted((step for step in self.steps.values() if step[0] >= start), key=lambda step: step[0])
 
 
 def snapshot(items, release):
@@ -39,9 +59,13 @@ def snapshot(items, release):
                 if h["spec"]["scaleTargetRef"]["name"] == release), None)
     pods = [p for p in by.get("Pod", [])
             if p["metadata"].get("labels", {}).get("app.kubernetes.io/instance") == release]
+    claims = by.get("NodeClaim", [])
+    joined = [c for c in claims if any(s["type"] == "Registered" and s["status"] == "True"
+                                       for s in c.get("status", {}).get("conditions", []))]
     return dict(wanted=hpa["status"].get("desiredReplicas", "") if hpa else "",
                 replicas=deploy["spec"].get("replicas", 0) if deploy else 0,
-                ready=deploy["status"].get("readyReplicas", 0) if deploy else 0), pods
+                ready=deploy["status"].get("readyReplicas", 0) if deploy else 0,
+                nodes=len(joined)), pods, claims
 
 
 def prom(base, query):
@@ -63,28 +87,37 @@ def main():
     pick = f'{{namespace="{a.namespace}",service="{a.release}"}}'
     queries = dict(waiting=f"sum(vllm:num_requests_waiting{pick})", running=f"sum(vllm:num_requests_running{pick})",
                    kv=f"max(vllm:kv_cache_usage_perc{pick})")
-    start, last, pods, reasons = time.monotonic(), None, [], {}
+    kubectl = ["kubectl", "--context", a.context]
+    kinds = "deploy,hpa,pods"
+    if subprocess.check_output([*kubectl, "api-resources", "--api-group=karpenter.sh", "-o", "name"]).strip():
+        kinds += ",nodeclaims.karpenter.sh"
+    start, last, log = time.monotonic(), {}, Log()
+    begun = datetime.now(timezone.utc).replace(microsecond=0)
     with open(a.out, "x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(["utc", "seconds", *queries, "wanted", "replicas", "ready"])
+        w.writerow(["utc", "seconds", *queries, "wanted", "replicas", "ready", "nodes"])
         while (t := time.monotonic() - start) < a.seconds:
-            now = {k: prom(a.prometheus, q) for k, q in queries.items()}
+            row = {k: prom(a.prometheus, q) for k, q in queries.items()}
             items = json.loads(subprocess.check_output(
-                ["kubectl", "--context", a.context, "-n", a.namespace, "get", "deploy,hpa,pods", "-o", "json"]))["items"]
-            state, pods = snapshot(items, a.release)
-            row = [*now.values(), *state.values()]
-            w.writerow([datetime.now(timezone.utc).strftime("%H:%M:%S"), round(t), *row])
+                [*kubectl, "-n", a.namespace, "get", kinds, "-o", "json"]))["items"]
+            state, pods, claims = snapshot(items, a.release)
+            row |= state
+            now = datetime.now(timezone.utc)
+            w.writerow([now.strftime("%H:%M:%S"), round(t), *row.values()])
             f.flush()
-            for p in pods:
-                if why := why_pending(p):
-                    reasons[p["metadata"]["name"]] = why
+            log.see("node", claims, NODE, now)
+            log.see("pod", pods, POD, now)
+            if last and bool(row["waiting"]) != bool(last["waiting"]):
+                log.note(now, f"queue: {row['waiting'] or 0:.0f} waiting")
+            if last and row["wanted"] != last["wanted"]:
+                log.note(now, f"replicas wanted: {last['wanted']} to {row['wanted']}")
             if row != last:
-                print(f"{t:4.0f}s", " ".join(f"{k}={v}" for k, v in {**now, **state}.items()), flush=True)
+                print(f"{t:4.0f}s", " ".join(f"{k}={v}" for k, v in row.items()), flush=True)
                 last = row
             time.sleep(2)
-    for p in pods:
-        name = p["metadata"]["name"]
-        print(name, "created", p["metadata"]["creationTimestamp"], pod_stages(p), reasons.get(name, ""))
+    print()
+    for when, what in log.since(begun):
+        print(f"{when:%H:%M:%S} +{(when - begun).total_seconds():.0f}s {what}")
 
 
 if __name__ == "__main__":

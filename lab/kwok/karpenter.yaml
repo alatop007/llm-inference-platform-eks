@@ -1,0 +1,17 @@
+# Helm values for Karpenter's kwok build, sized for a laptop.
+logLevel: info
+settings:
+  featureGates:
+    # The chart reads this but gives it no default, and the controller panics on the blank.
+    staticCapacity: false
+controller:
+  resources:
+    requests: {cpu: 250m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  env:
+    - {name: INSTANCE_TYPES_FILE_PATH, value: /etc/kwok-types/types.json}
+  extraVolumeMounts:
+    - {name: types, mountPath: /etc/kwok-types}
+extraVolumes:
+  - name: types
+    configMap: {name: kwok-instance-types}

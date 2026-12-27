@@ -28,9 +28,33 @@ The cap is 8 because that is the [tested limit](slo.md). The chart refuses to au
 | 22:20:10 | Queue empty |
 | 22:21:00 | Back to 1 replica |
 
-All 48 requests finished. This node has CPU for one replica, so the second never ran. On EKS, that
-Pending pod is what makes Karpenter add a GPU node. Every sample:
+All 48 requests finished. This node has CPU for one replica, so the second never ran. Every sample:
 [wk8-kind-spike.csv](../benchmarks/wk8-kind-spike.csv).
+
+## The same spike with somewhere to go
+
+Karpenter 1.9.1 with simulated nodes, and 32 requests instead of 48. The nodes are fake and take 85 s
+to join, which is what a real `g4dn.xlarge` took on EKS. Everything that decides is real.
+
+| Time | After the queue | What happened |
+|---|---|---|
+| 22:43:25 | 0 s | 16 waiting |
+| 22:43:32 | 7 s | Second replica created, Pending |
+| 22:43:33 | 8 s | Karpenter orders a node |
+| 22:44:58 | 93 s | Node joins, replica scheduled on it |
+| 22:45:25 | 120 s | Queue empty |
+| 22:46:18 | 173 s | Back to 1 replica |
+| 22:47:04 | 219 s | Empty node removed |
+
+**Deciding takes 8 s. The machine takes the rest.** A real replica would still have to pull its image
+and load the model at 93 s, so a two-minute spike is over before the second GPU helps. Every sample:
+[wk8-kwok-scaleout.csv](../benchmarks/wk8-kwok-scaleout.csv).
+
+The [GPU NodePool](../lab/eks/nodepool-gpu-spot.yaml) gets its own check. Three replicas brought up two
+`g5.xlarge` Spot nodes, and Karpenter refused the third: `all available instance types exceed limits`.
+So with two models running, neither can scale out.
+
+This says nothing about Spot capacity, quota, IAM, image pulls or the GPU driver. Those need AWS.
 
 ## Queue depth is not cache pressure
 
@@ -52,7 +76,8 @@ with nobody waiting. The second trigger, KV cache above 85%, is for that case. I
 ## Limits
 
 - It reacts once requests are already waiting, so those requests miss the first-token target.
-- A new replica takes minutes to load. Requests already queued stay on the old pod.
+- Requests already queued stay on the old pod.
+- After a spike the extra GPU idles for about 10 minutes: 5 before the replica goes, 5 before the node does.
 
 ## Run it
 
@@ -65,3 +90,17 @@ scripts/week8-spike.sh OUT_DIR 24 48 330
 
 On a single small node, scale the Deployment to 0 before the second command. A rolling update needs
 room for two pods and would wait forever.
+
+For the simulated nodes (needs Go and `ko`):
+
+```bash
+export KUBE_CONTEXT=kind-llm-w7
+scripts/week8-kwok.sh up
+scripts/week8-kwok.sh gpu-check
+kubectl -n week7 port-forward pod/VLLM_POD 18001:8000   # in another terminal
+BASE_URL=http://127.0.0.1:18001 scripts/week8-spike.sh OUT_DIR 24 32 270
+scripts/week8-kwok.sh down
+```
+
+Send the load to the real pod, not the gateway. The simulated pod reports Ready, so the Service sends
+it real requests.

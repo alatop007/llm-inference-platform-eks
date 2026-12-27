@@ -1,0 +1,29 @@
+apiVersion: karpenter.kwok.sh/v1alpha1
+kind: KWOKNodeClass
+metadata: {name: default}
+spec:
+  # What a real g4dn.xlarge took to launch, boot and join on EKS.
+  nodeRegistrationDelay: 85s
+---
+# For checking where pods land, when the wait adds nothing.
+apiVersion: karpenter.kwok.sh/v1alpha1
+kind: KWOKNodeClass
+metadata: {name: instant}
+---
+# Gives the CPU copy of vLLM somewhere to go. The GPU pool is lab/eks/nodepool-gpu-spot.yaml.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata: {name: cpu-spot}
+spec:
+  template:
+    spec:
+      requirements:
+        - {key: node.kubernetes.io/instance-type, operator: In, values: [c6i.2xlarge]}
+        - {key: karpenter.sh/capacity-type, operator: In, values: [spot]}
+        - {key: kubernetes.io/arch, operator: In, values: [amd64]}
+      nodeClassRef: {group: karpenter.kwok.sh, kind: KWOKNodeClass, name: default}
+      expireAfter: 4h
+  limits: {cpu: "8"}
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 30s
