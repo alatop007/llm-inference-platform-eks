@@ -2,30 +2,50 @@
 
 Measured 2026-12-27: Qwen2.5-0.5B-Instruct, vLLM 0.35.0 on CPU, one replica behind the gateway,
 single-node kind on a laptop. A client streams a long answer and `kubectl delete pod` hits the
-serving pod about a second after the first token. Raw data: [wk7-drain.csv](wk7-drain.csv).
+serving pod one to two seconds after the first token.
 
-**3 of 3 answers finished.** Times are UTC.
+**The running answer survives: 5 of 5 finished. New calls do not: 27 of 31 failed.**
 
-| Attempt | First token | Delete sent | Shutdown began | Last token | Streamed after the delete | New pod Ready after |
-|---|---|---|---|---|---:|---:|
-| 1 | 15:11:30 | 15:11:32 | 15:11:42 | 15:12:15 | 43.1 s | 280 s |
-| 2 | 15:17:00 | 15:17:01 | 15:17:12 | 15:17:41 | 39.9 s | 275 s |
-| 3 | 15:22:25 | 15:22:27 | 15:22:37 | 15:23:07 | 39.9 s | 275 s |
+## The running answer
 
-Three settings in `charts/vllm` do the work:
+| Attempt | Streamed after the delete | New pod Ready after |
+|---|---:|---:|
+| 1 | 43.1 s | 280 s |
+| 2 | 39.9 s | 275 s |
+| 3 | 39.9 s | 275 s |
+| 4 | 41.6 s | 296 s |
+| 5 | 41.6 s | 277 s |
 
-- `preStop` sleeps 10 s, so the Service stops routing to the pod before vLLM is told to stop.
-- `--shutdown-timeout 90` makes vLLM finish what it is writing. The default is 0. The log says
-  `draining in-flight requests count=1 timeout=90s`.
-- `terminationGracePeriodSeconds: 120` covers both.
+`--shutdown-timeout 90` makes vLLM finish what it is writing; the default is 0. Its log says
+`draining in-flight requests count=1 timeout=90s`. `terminationGracePeriodSeconds: 120` leaves room
+for that plus the 10 s `preStop` sleep. Timestamps: [wk7-drain.csv](wk7-drain.csv).
 
-**New calls are not protected.** With one replica nothing is Ready for about 4.6 minutes, and the one
-call that arrived in that window failed. That takes a second replica, not a longer drain.
+![Grafana, 15:10 to 15:44 UTC. Left: each vllm-small pod in turn, red while loading, green when Ready. Right: one request in flight during each deletion.](wk7-drain-dashboard.png)
 
-Read with care:
+The small spike at 15:28 is a test of the call script, not a deletion.
 
-- Three attempts show no loss in this sample. They are not an availability figure.
+## New calls
+
+One short call every 10 s during attempt 5, no retries ([wk7-newcalls.csv](wk7-newcalls.csv)):
+
+| After the delete | Result | Why |
+|---|---|---|
+| 0 to 10 s | 1 of 1 worked | `preStop` sleep, the old pod still serves |
+| 10 to 50 s | 4 of 4 got 500 | vLLM is draining and refuses new work |
+| 50 to 280 s | 23 of 23 got 502 | no pod to reach until the new one is Ready |
+| after 280 s | 3 of 3 worked | |
+
+The 500s come from the old pod. When every endpoint of a Service is terminating, Kubernetes may still
+route to one that passes its readiness check. So `preStop` only moves new traffic away if another
+replica is Ready. The fix is a second replica, not a longer drain. That is not tested here.
+
+![Outcomes per 5 minutes: failed small requests in red climb from 15:33, during attempts 4 and 5.](wk7-drain-outcomes.png)
+
+## Read with care
+
+- Five attempts show no lost answer in this sample. They are not an availability figure.
 - The answer length was forced (`ignore_eos`, 1,000 tokens), because this model stops after 1.3 s.
-- The node has no CPU for two pods, so the new one waited 45 to 50 s for the old one to go.
+- The node has no CPU for two pods, so each new one first waited about 45 to 50 s for the old one to go.
+- Attempt 4 has the same pattern, with a 43 s hole where the test script was interrupted.
 - Prometheus drops a pod as soon as it starts terminating. During the drain only the gateway's
   `week7_inflight_requests` shows the answer still running.
