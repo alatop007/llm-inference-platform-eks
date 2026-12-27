@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec python3 - <<'PY'
+exec python3 - "$@" <<'PY'
 from pathlib import Path
 import json, os, re, subprocess, tempfile
-
-revision = "7ae557604adf67be50417f59c2c2f167def9a775"
+import sys
+from scripts.week7_model import select, check_size, check_existing
 
 def r2_config(filename):
     subprocess.run(["git", "check-ignore", "-q", "--", filename], check=True)
@@ -26,9 +26,15 @@ def r2_config(filename):
             raise SystemExit("Invalid or missing R2 credential field")
     return fields
 
-repo = "Qwen/Qwen2.5-0.5B-Instruct"
+args = sys.argv[1:]
+if args == ["--check-read"]:
+    r2_config(".r2.env")
+    print("Read file structure OK; permissions at R2 not tested")
+    raise SystemExit(0)
+preview = args[:1] == ["--preview"]
+repo, revision, cap = select(args[1:] if preview else args)
 prefix = repo.split("/")[1] + "/" + revision + "/"
-credentials = r2_config(".r2-upload.env")
+credentials = {} if preview else r2_config(".r2-upload.env")
 help_text = subprocess.check_output(["hf", "download", "--help"], text=True)
 if not all(flag in help_text for flag in ("--revision", "--local-dir")):
     raise SystemExit("Check the installed HF CLI before uploading")
@@ -60,11 +66,12 @@ with tempfile.TemporaryDirectory() as tmp:
         raise SystemExit("Missing model configuration or tokenizer")
     if not any(k.endswith(".safetensors") and size > 100_000_000 for k, size in expected.items()):
         raise SystemExit("No model weights found")
-    if sum(expected.values()) > 2_000_000_000:
-        raise SystemExit("Snapshot larger than the Week 6 budget; inspect before upload")
+    check_size(expected, cap)
+    if preview:
+        print("Local preview:", len(expected), "objects,", sum(expected.values()), "bytes,", prefix)
+        raise SystemExit(0)
     # An interrupted run leaves part of the snapshot behind. Resume it, but never overwrite what differs.
-    if any(expected.get(key) != size for key, size in objects().items()):
-        raise SystemExit("Prefix holds objects that differ from this revision. Verify it manually.")
+    check_existing(objects(), expected)
     aws("s3", "sync", str(folder), "s3://models/" + prefix, "--exclude", ".cache/*",
         "--no-follow-symlinks", "--size-only", "--only-show-errors")
     if objects() != expected:
