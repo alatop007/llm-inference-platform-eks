@@ -1,4 +1,4 @@
-.PHONY: lab-up plan up down destroy-check load-test kaggle-sweep kaggle-quant
+.PHONY: lab-up plan up down destroy-check load-test kaggle-sweep kaggle-quant kaggle-routing
 
 # The laptop holds one model at a time. On a bigger host: make lab-up LAB_MODELS="small chat"
 LAB_MODELS ?= small
@@ -27,6 +27,9 @@ kaggle-sweep:
 
 kaggle-quant:
 	@bash scripts/kaggle-run.sh quant.py llm-wk6-quant 7200
+
+kaggle-routing:
+	@bash scripts/kaggle-run.sh week9.py llm-wk9-routing 5400
 
 .PHONY: models-upload cold-start
 

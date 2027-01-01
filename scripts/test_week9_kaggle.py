@@ -1,0 +1,122 @@
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "kaggle"))
+import week9
+
+
+def text(t):
+    return {"choices": [{"delta": {"content": t}}]}
+
+
+USAGE = {"choices": [], "usage": {"prompt_tokens": 7}}
+
+
+@pytest.mark.parametrize("status,events,done,result,answer", [
+    (200, [{"choices": [{"delta": {"role": "assistant"}}]}, text("hel"), text("lo"), USAGE], True, "ok", "hello"),
+    (200, [text("hel")], False, "cut off", "hel"),
+    (200, [USAGE], True, "empty", ""),
+    (503, [], False, "HTTP 503", ""),
+])
+def test_call(status, events, done, result, answer):
+    class Server(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.send_header("x-served-by", "127.0.0.1:8001")
+            self.end_headers()
+            for e in events:
+                self.wfile.write(f"data: {json.dumps(e)}\n\n".encode())
+            if done:
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    row = week9.call(server.server_port, [], 4)
+    server.server_close()
+    assert (row["result"], row["text"]) == (result, answer)
+    assert (row["ttft_ms"] is not None) == bool(answer)
+
+
+def test_nobody_listening():
+    with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+        port = server.server_port
+    assert week9.call(port, [], 4)["result"].startswith("failed")
+
+
+def test_summary():
+    row = dict(result="ok", prompt_tokens=100, server="127.0.0.1:8001")
+    rows = [dict(row, turn=0, ttft_ms=900), *(dict(row, turn=1, ttft_ms=t) for t in range(1, 21)),
+            dict(row, turn=1, ttft_ms=None, result="cut off")]
+    got = week9.summary(rows, [[100, 10], [0, 0]], [[1100, 510], [1000, 500]])
+    assert got["calls"] == 22 and got["failed"] == 1
+    assert (got["first_p50_ms"], got["repeat_p50_ms"], got["repeat_p95_ms"]) == (900, 10.5, 19)
+    assert (got["all_p50_ms"], got["all_p95_ms"]) == (11, 20)
+    assert got["cached_pct"] == 50 and got["per_gpu"] == "21/0"
+
+
+def test_counters(monkeypatch):
+    page = ("vllm:prefix_cache_queries_total{engine=\"0\"} 2048.0\nvllm:prefix_cache_hits_total{engine=\"0\"} 1.5e+03\n"
+            "vllm:external_prefix_cache_hits_total{engine=\"0\"} 9.0\n")
+    monkeypatch.setattr(week9, "fetch", lambda url: page.encode())
+    assert week9.counters(1) == [2048, 1500]
+
+
+def test_arms_share_no_cached_prefix(monkeypatch):
+    sent = []
+    monkeypatch.setattr(week9, "SESSIONS", 3)
+    monkeypatch.setattr(week9, "call", lambda port, messages, tokens: sent.append(messages[0]["content"]) or dict(text="x"))
+    week9.conversations("route-random-1")
+    week9.conversations("route-default-2")
+    assert len(sent) == 6 * week9.TURNS
+    assert len({s[:40] for s in sent}) == 6
+
+
+def test_cache_flag_and_card():
+    for caching, flag in ((True, "--enable-prefix-caching"), (False, "--no-enable-prefix-caching")):
+        cmd, env = week9.engine(1, caching)
+        assert flag in cmd and env["CUDA_VISIBLE_DEVICES"] == "1" and str(week9.PORTS[1]) in cmd
+
+
+def test_cap():
+    assert week9.engine(0, True)[0][-2:] == ["--max-num-seqs", "8"]
+    assert "--max-num-seqs" not in week9.engine(0, True, None)[0]
+
+
+@pytest.mark.parametrize("new,turns", [(True, [0, 1, 1, 1]), (False, [1, 1, 1, 1])])
+def test_shared_prompt(monkeypatch, new, turns):
+    sent = []
+    monkeypatch.setattr(week9, "call", lambda port, messages, tokens: sent.append(messages) or {})
+    assert [r["turn"] for r in week9.shared_prompt(1, "x", 2, 4, new=new)] == turns
+    assert len({m[0]["content"] for m in sent}) == 1 and len({m[1]["content"] for m in sent}) == 4
+
+
+def test_ready_ignores_another_server_on_the_port(monkeypatch):
+    dead = [None, 1]
+    proc = type("P", (), {"poll": lambda self: dead.pop(0) if len(dead) > 1 else 1, "args": ["vllm"], "returncode": 1})()
+    monkeypatch.setattr(week9, "call", lambda *a: {"result": "ok"})
+    monkeypatch.setattr(week9.time, "sleep", lambda s: None)
+    with pytest.raises(RuntimeError, match="vllm exited"):
+        week9.until_ready(1, proc)
+
+
+def test_policies():
+    plugins = {p: [x["pluginRef"] for x in week9.picker_config(p)["schedulingProfiles"][0]["plugins"]] for p in week9.POLICIES}
+    assert plugins["random"] == ["random-picker"]
+    assert plugins["default"] == ["queue-scorer", "kv-cache-utilization-scorer", "prefix-cache-scorer"]
+    assert plugins["inflight"] == ["active-request-scorer", *plugins["default"][1:]]
+
+
+def test_wrong_cards_stop_the_run(monkeypatch):
+    for out in ("", "Tesla P100-PCIE-16GB, 16384 MiB, 580\n", "Tesla T4, 15360 MiB, 580\n"):
+        monkeypatch.setattr(week9.subprocess, "run", lambda *a, out=out, **k: type("R", (), {"stdout": out}))
+        with pytest.raises(SystemExit):
+            week9.guard()

@@ -1,0 +1,14 @@
+# The control: pick at random. Add it after values.yaml with a second -f.
+router:
+  epp:
+    pluginsConfigFile: random.yaml
+    pluginsCustomConfig:
+      random.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+          - type: random-picker
+        schedulingProfiles:
+          - name: default
+            plugins:
+              - pluginRef: random-picker

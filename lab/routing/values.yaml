@@ -1,0 +1,16 @@
+# llm-d router in front of lab/routing/engines.yaml, sized for a laptop (the chart asks for 12 CPUs):
+#   helm install router oci://ghcr.io/llm-d/charts/llm-d-router-standalone --version v1.1.0 -f lab/routing/values.yaml
+router:
+  modelServers:
+    matchLabels: {app: engine}
+  inferencePool:
+    create: false
+  epp:
+    image: {tag: v1.1.0, pullPolicy: IfNotPresent}
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {memory: 1Gi}
+  proxy:
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {memory: 512Mi}

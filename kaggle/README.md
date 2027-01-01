@@ -6,6 +6,7 @@ Free datacenter GPU for the vLLM work that does not fit the 2 GB laptop card. Ka
 |---|---|---|---|
 | `make kaggle-sweep` | `sweep.py` | Week 5: Llama-3.1-8B AWQ with the default cap, `--enforce-eager` and `--max-num-seqs 16` | ~11 min |
 | `make kaggle-quant` | `quant.py` | Week 6: Qwen2.5-3B in fp16 (twice), AWQ, GPTQ and FP8; 30 quality prompts, then `vllm bench serve` at concurrency 1 and 16 | ~40 min |
+| `make kaggle-routing` | `week9.py` | Week 9: prefix cache off and on, then one vLLM per T4 behind the llm-d router: random picks, its default policy, and one that counts open calls | ~30 min |
 
 Each target renders `kernel-metadata.json.tmpl` with your username (from `~/.kaggle/kaggle.json`,
 or `KAGGLE_USER`), pushes a private kernel, polls every 30 s and fetches the output into
@@ -30,6 +31,7 @@ card costs about a minute of quota. If that happens, paste the kernel into a not
 - `*-runs.csv`: one row per run, memory and kernel from the vLLM log, latency from the bench.
 - `<run>.log`, `<run>*.json`: the raw vLLM log and bench results. Numbers in docs come from these.
 - `quality-<variant>.jsonl` (quant only): the 30 answers, one at a time at temperature 0.
+- `calls-<arm>.jsonl` (routing only): one line per call, with the GPU that answered it.
 - `provenance.txt`: card, driver, vLLM and torch versions.
 - `<slug>.txt`: the kernel's own console log.
 
@@ -41,4 +43,5 @@ inside the venv, and harmless.
 
 A kernel's functions run on the laptop too: import it, point `VENV` at a local vLLM install,
 swap in the MX450 flags and Qwen2.5-0.5B, and call one run. `quant.py` was checked that way
-before its first push.
+before its first push. `week9.py` was checked with `llm-d-inference-sim` in place of vLLM, and once
+against real vLLM on the CPU.
