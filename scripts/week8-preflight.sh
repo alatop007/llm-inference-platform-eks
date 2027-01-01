@@ -16,9 +16,9 @@ quota L-3819A6DF > "$tmp/gpu" &
 quota L-34B43A08 > "$tmp/cpu" &
 aws eks describe-cluster-versions --cluster-versions 1.35 \
   --query 'clusterVersions[0].versionStatus' --output text > "$tmp/eks" &
-# Terraform uses the first two zones.
+# Terraform takes the first two by name. AWS returns them in any order.
 aws ec2 describe-availability-zones --filters Name=opt-in-status,Values=opt-in-not-required \
-  --query 'AvailabilityZones[:2].[ZoneName]' --output text > "$tmp/zones" &
+  --query 'AvailabilityZones[].[ZoneName]' --output text | sort | head -2 > "$tmp/zones" &
 aws ec2 describe-instance-type-offerings --location-type availability-zone \
   --filters Name=instance-type,Values=g5.xlarge --query 'InstanceTypeOfferings[].[Location]' --output text > "$tmp/sold" &
 aws ssm get-parameter --query Parameter.Value --output text \
@@ -42,6 +42,9 @@ if [[ $ami =~ ^ami-[0-9a-f]+$ ]]; then say ok "NVIDIA node image $ami"; else say
 while read -r zone; do
   if grep -qx "$zone" "$tmp/sold"; then say ok "g5.xlarge is sold in $zone"; else say FAIL "g5.xlarge is not sold in $zone"; fi
   awk -v z="$zone" '$2 == z { printf "      %s Spot in %s: $%.3f/hr\n", $1, z, $3 }' "$tmp/prices"
+  price=$(awk -v z="$zone" '$1 == "g5.xlarge" && $2 == z { print $3; exit }' "$tmp/prices")
+  if ! enough "$price" 0; then say FAIL "no g5.xlarge Spot price in $zone"
+  elif enough "$price" 0.80; then say FAIL "g5.xlarge Spot in $zone is over the \$0.80 limit"; fi
 done < "$tmp/zones"
 [[ $score =~ ^[0-9]+$ ]] && printf '      Spot placement score for three g5.xlarge: %s of 10\n' "$score"
 if (( failed )); then echo "Not ready"; exit 1; fi

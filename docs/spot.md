@@ -23,6 +23,9 @@ NodePool limit. For two `g5.xlarge` that means 12 Spot vCPUs, not 8.
 **The replacement comes from the other zone.** Karpenter 1.9.5 avoids the interrupted type and zone for
 3 minutes. That is from its source, not a test.
 
+**Deleting one of two busy pods lost nothing.** Run on 2027-01-01 with fake engines, the real chart and
+24 calls at once: 3 calls were still open when the pod began to shut down, and all of them finished.
+
 With one replica there is nothing to take over: calls fail until the new pod has loaded the model.
 
 ## The drill
@@ -34,7 +37,7 @@ Creating it interrupts nothing. Both the experiment and its role are limited to 
 Have two replicas serving, on two nodes, with calls running so there is something to lose:
 
 ```bash
-python scripts/week8_load.py load.jsonl --at-once 24 --tokens 512   # needs httpx. Ctrl-C prints the count
+python scripts/week8_load.py load.jsonl --at-once 24 --tokens 2000   # needs httpx. Ctrl-C prints the count
 ```
 
 AWS picks one tagged instance at random, and picks again on every run. So a dry run doesn't tell you

@@ -7,7 +7,7 @@ import pytest
 GOOD = {"get-caller-identity": "{}", "L-3819A6DF": "12.0", "L-34B43A08": "32.0", "describe-cluster-versions": "STANDARD_SUPPORT",
         "describe-availability-zones": "us-east-1a\nus-east-1b", "describe-instance-type-offerings": "us-east-1b\nus-east-1a",
         "get-parameter": "ami-0abc", "get-spot-placement-scores": "7",
-        "describe-spot-price-history": "g5.xlarge\tus-east-1a\t0.4\ng5.xlarge\tus-east-1f\t0.1"}
+        "describe-spot-price-history": "g5.xlarge\tus-east-1a\t0.4\ng5.xlarge\tus-east-1b\t0.5\ng5.xlarge\tus-east-1f\t0.1"}
 
 
 @pytest.mark.parametrize("change,code,text", [
@@ -20,6 +20,9 @@ GOOD = {"get-caller-identity": "{}", "L-3819A6DF": "12.0", "L-34B43A08": "32.0",
     ({"describe-cluster-versions": "EXTENDED_SUPPORT"}, 1, "FAIL  EKS 1.35"),
     ({"describe-instance-type-offerings": "us-east-1a"}, 1, "FAIL  g5.xlarge is not sold in us-east-1b"),
     ({"describe-availability-zones": None}, 1, "FAIL  could not list zones"),
+    ({"describe-availability-zones": "us-east-1f\nus-east-1b\nus-east-1a"}, 0, "ok    g5.xlarge is sold in us-east-1a"),
+    ({"describe-spot-price-history": "g5.xlarge\tus-east-1a\t0.4"}, 1, "FAIL  no g5.xlarge Spot price in us-east-1b"),
+    ({"describe-spot-price-history": "g5.xlarge\tus-east-1a\t0.4\ng5.xlarge\tus-east-1b\t0.9"}, 1, "over the $0.80 limit"),
     ({"get-parameter": "None"}, 1, "FAIL  no NVIDIA node image"),
     ({"get-caller-identity": None}, 1, "aws login"),
     ({"get-spot-placement-scores": None}, 0, "Ready"),
