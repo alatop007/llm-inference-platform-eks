@@ -19,8 +19,8 @@ All on free hardware.
 | Does deleting the pod cut off its answer? (Qwen2.5-0.5B, kind, CPU) | no, 5 of 5 finished; new calls fail for about 4.5 minutes with one replica | [report](benchmarks/wk7-drain.md) |
 | How many requests at once can a T4 serve? (Qwen2.5-1.5B, fp16) | 8, with p95 TTFT at 854 ms; 16 missed the 1.5 s target in 2 of 3 runs | [report](benchmarks/wk7-serving.md) |
 | What does the prefix cache save? (Qwen2.5-1.5B, T4, 2,000-token system prompt) | median first token from about 900 ms to 92 ms | [routing tier](docs/deep-dives/routing-tier.md) |
-| Does cache-aware routing beat random? (two T4s, llm-d router) | follow-up turns start about 4x sooner; p95 over all calls is no better | [routing tier](docs/deep-dives/routing-tier.md) |
-| Can it backfire? (same, everyone shares one prompt) | yes: without `--max-num-seqs`, 161 of 161 calls went to one GPU | [routing tier](docs/deep-dives/routing-tier.md) |
+| Does cache-aware routing beat random? (two T4s, llm-d router) | follow-up turns start about 4x sooner; p95 over all calls is no better, because reading new prompts sets it | [routing tier](docs/deep-dives/routing-tier.md) |
+| Can it backfire? (same, everyone shares one prompt) | yes: without `--max-num-seqs`, 161 of 161 calls went to one GPU, twice. Letting the router count its own open calls fixes it | [routing tier](docs/deep-dives/routing-tier.md) |
 | How fast does a queue turn into a new node? (KEDA and Karpenter, simulated node) | 8 s to order it, 93 s until the replica lands on it | [autoscaling](docs/autoscaling.md) |
 | Does the new replica get calls? (fake engines, 16 at once) | not at first: 0 of 56 until the gateway stopped reusing connections, then about half | [autoscaling](docs/autoscaling.md) |
 

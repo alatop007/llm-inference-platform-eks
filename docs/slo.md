@@ -10,7 +10,7 @@ Proposed 2026-12-27 for `chat` (Qwen2.5-1.5B-Instruct, fp16) on one T4. To be ch
 
 **The latency targets hold for up to 8 requests at once per T4.** 16 missed TTFT in 2 of 3 runs, and
 9 to 15 are untested. Those were 512-token prompts. With 2,000 tokens that are not in the cache, 8 at
-once takes [3.8 s](deep-dives/routing-tier.md). With [autoscaling](autoscaling.md) on, vLLM runs 8 and
+once takes [about 3.8 s](deep-dives/routing-tier.md). With [autoscaling](autoscaling.md) on, vLLM runs 8 and
 the rest wait. Without it, nothing enforces the limit.
 
 ## How each one is measured
