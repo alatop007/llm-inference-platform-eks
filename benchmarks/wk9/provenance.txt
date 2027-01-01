@@ -1,0 +1,9 @@
+2027-01-01 22:03:49 UTC
+Tesla T4, 15360 MiB, 580.178.04
+Tesla T4, 15360 MiB, 580.178.04
+Qwen/Qwen2.5-1.5B-Instruct@989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+torch==2.14.0
+transformers==5.25.1
+vllm==0.35.0
+https://github.com/envoyproxy/envoy/releases/download/v1.40.2/envoy-1.40.2-linux-x86_64
+llm-d/llm-d-router-endpoint-picker@sha256:9eba174d55ef115993769dfe969ed06306ace7f32f727d507431d706c09915ec

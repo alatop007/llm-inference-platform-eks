@@ -1,0 +1,48 @@
+{
+ "apiVersion": "llm-d.ai/v1",
+ "kind": "EndpointPickerConfig",
+ "plugins": [
+  {
+   "name": "servers",
+   "type": "file-discovery",
+   "parameters": {
+    "path": "/tmp/week9/servers.yaml"
+   }
+  },
+  {
+   "type": "queue-scorer"
+  },
+  {
+   "type": "kv-cache-utilization-scorer"
+  },
+  {
+   "type": "prefix-cache-scorer"
+  }
+ ],
+ "schedulingProfiles": [
+  {
+   "name": "default",
+   "plugins": [
+    {
+     "pluginRef": "queue-scorer",
+     "weight": 2
+    },
+    {
+     "pluginRef": "kv-cache-utilization-scorer",
+     "weight": 2
+    },
+    {
+     "pluginRef": "prefix-cache-scorer",
+     "weight": 3
+    }
+   ]
+  }
+ ],
+ "dataLayer": {
+  "discovery": {
+   "endpoints": {
+    "pluginRef": "servers"
+   }
+  }
+ }
+}

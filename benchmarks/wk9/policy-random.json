@@ -1,0 +1,33 @@
+{
+ "apiVersion": "llm-d.ai/v1",
+ "kind": "EndpointPickerConfig",
+ "plugins": [
+  {
+   "name": "servers",
+   "type": "file-discovery",
+   "parameters": {
+    "path": "/tmp/week9/servers.yaml"
+   }
+  },
+  {
+   "type": "random-picker"
+  }
+ ],
+ "schedulingProfiles": [
+  {
+   "name": "default",
+   "plugins": [
+    {
+     "pluginRef": "random-picker"
+    }
+   ]
+  }
+ ],
+ "dataLayer": {
+  "discovery": {
+   "endpoints": {
+    "pluginRef": "servers"
+   }
+  }
+ }
+}
