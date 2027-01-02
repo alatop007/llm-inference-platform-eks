@@ -115,4 +115,5 @@ make kaggle-routing
 
 Numbers: [wk9-routing.csv](../../benchmarks/wk9-routing.csv). Every call: [wk9/](../../benchmarks/wk9/) and
 [wk9b/](../../benchmarks/wk9b/).
-On Kubernetes, with simulated engines: [lab/routing/](../../lab/routing/).
+On Kubernetes, with simulated engines: [lab/routing/](../../lab/routing/). There the default policy had 73% of
+prompt tokens cached and random 51%, and a third replica got calls in its first run.
