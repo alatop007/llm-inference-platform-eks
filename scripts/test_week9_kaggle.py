@@ -73,6 +73,13 @@ def test_summary():
     ([[None, None]], [[None, None]], True, "", "missing"),
     ([[100, 10], [0, 0]], [[300, 60], [None, None]], True, "", "missing"),
     ([[100, 10], [500, 400]], [[300, 60], [200, 150]], True, "", "reset"),
+    ([[100, 10]], [[float("nan"), 60]], True, "", "invalid"),
+    ([[100, 10]], [[float("inf"), 60]], True, "", "invalid"),
+    ([[-100, -10]], [[300, 60]], True, "", "invalid"),
+    ([[100, 10]], [[300, 400]], True, "", "invalid"),
+    ([[100, 90]], [[110, 105]], True, "", "invalid"),
+    # Each engine on its own: together these two would look like 50%.
+    ([[0, 0], [0, 0]], [[100, 150], [300, 50]], True, "", "invalid"),
 ])
 def test_no_cache_share_is_not_a_share_of_zero(before, after, caching, share, why):
     assert week9.cached(before, after, caching) == (share, why)
@@ -106,6 +113,11 @@ def test_counters(monkeypatch):
             "vllm:external_prefix_cache_hits_total{engine=\"0\"} 9.0\n")
     monkeypatch.setattr(week9, "fetch", lambda url: page.encode())
     assert week9.counters(1) == [2048, 1500]
+
+
+def test_a_counter_that_is_not_a_number_does_not_end_the_run(monkeypatch):
+    monkeypatch.setattr(week9, "fetch", lambda url: b"vllm:prefix_cache_queries_total oops\nvllm:prefix_cache_hits_total 1\n")
+    assert week9.cached([[0, 0]], [week9.counters(1)]) == ("", "invalid")
 
 
 def test_missing_counters_are_not_zero(monkeypatch):

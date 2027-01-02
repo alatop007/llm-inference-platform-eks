@@ -192,7 +192,14 @@ def counters(port):
     except OSError:
         return [None, None]
     found = [re.findall(rf"^vllm:prefix_cache_{name}_total(?:{{.*}})? (\S+)$", text, re.M) for name in ("queries", "hits")]
-    return [sum(map(float, f)) if f else None for f in found]
+    return [sum(map(number, f)) if f else None for f in found]
+
+
+def number(text):
+    try:
+        return float(text)
+    except ValueError:
+        return math.nan
 
 
 def cached(before, after, caching=True):
@@ -202,8 +209,13 @@ def cached(before, after, caching=True):
     pairs = [(b, a) for old, new in zip(before, after) for b, a in zip(old, new)]
     if any(None in pair for pair in pairs):
         return "", "missing"
+    readings = [*before, *after]
+    if not all(0 <= v < math.inf for reading in readings for v in reading) or any(hit > asked for asked, hit in readings):
+        return "", "invalid"
     if any(a < b for b, a in pairs):  # the engine restarted
         return "", "reset"
+    if any(a[1] - b[1] > a[0] - b[0] for b, a in zip(before, after)):  # per engine, a total would hide it
+        return "", "invalid"
     asked, hit = (sum(a[i] - b[i] for a, b in zip(after, before)) for i in (0, 1))
     return (round(100 * hit / asked, 1), "measured") if asked else ("", "nothing looked up")
 
