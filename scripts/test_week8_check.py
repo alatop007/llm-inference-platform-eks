@@ -43,7 +43,7 @@ def add(log, **row):
 def test_loss_passes_when_every_call_in_the_window_finished(tmp_path):
     code, out = loss(write(tmp_path / "log", *GOOD))
     assert code == 0 and "PASS" in out
-    assert "4 calls" in out and "1 open on vllm-chat-old" in out and "1 sent during the drain and answered by vllm-chat-new" in out
+    assert "4 calls: 4 completed, 0 lost, 0 cancelled, 0 unresolved" in out and "1 open on vllm-chat-old" in out and "1 sent during the drain and answered by vllm-chat-new" in out
 
 
 @pytest.mark.parametrize("result", ["cut off", "refused 502", "refused ConnectError", "bad answer"])
@@ -59,10 +59,10 @@ def test_a_loss_outside_the_window_is_not_counted(tmp_path):
 @pytest.mark.parametrize("calls,why", [
     ([], "no calls"),
     ([(50, 90, "ok", OLD)], "no calls"),
-    ([*GOOD, (150, None, "", "")], "1 without an ending"),
-    ([*GOOD, (20, None, "", "")], "1 without an ending"),
+    ([*GOOD, (150, None, "", "")], "1 unresolved"),
+    ([*GOOD, (20, None, "", "")], "1 unresolved"),
     ([c for c in GOOD if c != (105, 130, "ok", NEW)] + [(170, 180, "ok", NEW)], "vllm-chat-new answered no call sent during the drain"),
-    ([*GOOD, (150, 300, "cancelled", "")], "1 cancelled"),
+    ([*GOOD, (150, 300, "cancelled", "")], "1 cancelled, 0 unresolved"),
     ([c for c in GOOD if c != (80, 110, "ok", OLD)], "no call was open on vllm-chat-old"),
     ([c for c in GOOD if c != (105, 130, "ok", NEW)], "vllm-chat-new answered no call sent during the drain"),
 ])
@@ -89,13 +89,13 @@ def test_times_must_be_as_exact_as_the_log_and_in_order(tmp_path, times, why):
     assert code == 2 and why in out
 
 
-def test_a_spot_drain_starts_after_the_notice(tmp_path):
+def test_a_spot_drain_starts_after_the_submission(tmp_path):
     calls = [(50, 90, "ok", OLD), (80, 130, "ok", OLD), (105, 130, "ok", NEW), (125, 140, "ok", NEW)]
     code, out = loss(write(tmp_path / "log", *calls), "--draining", "120.000")
     assert code == 0 and "1 open on vllm-chat-old" in out and "1 sent during the drain" in out
     code, out = loss(write(tmp_path / "log2", *calls[:3]), "--draining", "120.000")
     assert code == 2 and "during the drain" in out
-    # Lost between the notice and the drain is still lost.
+    # Lost between the submission and the drain is still lost.
     assert loss(write(tmp_path / "log3", *calls, (101, 102, "cut off", "")), "--draining", "120.000")[0] == 1
 
 
@@ -104,7 +104,7 @@ def test_a_second_ending_cannot_hide_a_loss(tmp_path, first, second):
     log = write(tmp_path / "log", *GOOD, (120, 125, first, NEW))
     add(log, id=f"{len(GOOD):032x}", at=126, started=120, result=second)
     code, out = loss(log)
-    assert code == 1 and "LOST 1 of 5" in out and "ended twice" in out
+    assert code == 1 and "LOST 1 of 5" in out and "ended twice" in out and "there may be more" in out
 
 
 @pytest.mark.parametrize("row,why", [
@@ -163,6 +163,79 @@ def test_wait_reads_again_while_calls_are_open_and_the_log_is_being_written(tmp_
     log = write(tmp_path / "log", *GOOD, (150, None, "", ""))
     later(log, 1, json.dumps(dict(id=f"{len(GOOD):032x}", event="end", at=240, started=150, pod=NEW, result="ok")) + "\n")
     assert loss(log, "--wait", 10)[0] == 0
+
+
+def ending(call, result, at=240, started=150):
+    return json.dumps(dict(id=f"{call:032x}", event="end", at=at, started=started, pod=NEW, result=result)) + "\n"
+
+
+LATE = [(80, 110, "ok", OLD), (105, 130, "ok", NEW), (120, 121, "cut off", ""), (150, None, "", "")]
+
+
+@pytest.mark.parametrize("result,verdict,counts", [
+    ("cut off", "LOST 2 of 4", "2 completed, 2 lost, 0 cancelled, 0 unresolved"),
+    ("ok", "LOST 1 of 4", "3 completed, 1 lost, 0 cancelled, 0 unresolved"),
+    ("cancelled", "LOST 1 of 4", "2 completed, 1 lost, 1 cancelled, 0 unresolved")])
+def test_a_known_loss_still_waits_for_the_calls_that_are_open(tmp_path, result, verdict, counts):
+    log = write(tmp_path / "log", *LATE)
+    later(log, 1, ending(3, result))
+    code, out = loss(log, "--wait", 10)
+    assert code == 1 and verdict in out and counts in out and "may be higher" not in out
+
+
+def test_a_loss_with_calls_still_open_says_it_may_be_higher(tmp_path):
+    log = write(tmp_path / "log", *LATE)
+    with log.open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        began = time.monotonic()
+        code, out = loss(log, "--wait", 2)
+        assert time.monotonic() - began >= 2
+    assert code == 1 and "LOST 1 of 4" in out and "2 completed, 1 lost, 0 cancelled, 1 unresolved" in out and "may be higher" in out
+    began = time.monotonic()
+    code, out = loss(log, "--wait", 10)  # the writer is gone
+    assert code == 1 and "nothing is writing" in out and time.monotonic() - began < 5
+
+
+def test_a_known_loss_with_nothing_open_is_reported_at_once(tmp_path):
+    log = write(tmp_path / "log", *LATE[:3], (210, None, "", ""))  # the open call is outside the window
+    with log.open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        began = time.monotonic()
+        assert loss(log, "--wait", 10)[0] == 1 and time.monotonic() - began < 5
+
+
+def test_a_broken_log_still_waits_for_open_calls_that_may_be_lost(tmp_path):
+    log = write(tmp_path / "log", *GOOD, (150, None, "", ""))
+    log.write_text(log.read_text() + "{oops\n")
+    later(log, 1, ending(5, "cut off"))
+    code, out = loss(log, "--wait", 10)
+    assert code == 1 and "LOST 1 of 5" in out and "not JSON" in out
+
+
+@pytest.mark.parametrize("tail,why", [("{oops\n", "line 11: not JSON"), (ending(1, "ok", 110.5, 80), "ended twice"),
+                                      ('{"id": "ab', "last line is unfinished")])
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_damaged_log_never_says_pass(tmp_path, tail, why, lost):
+    log, saved = write(tmp_path / "log", *GOOD, *[(120, 121, "cut off", "")] * lost), tmp_path / "delete.txt"
+    log.write_text(log.read_text() + tail)
+    code, out = loss(log, "--save", saved)
+    for text in (out, saved.read_text()):
+        assert "PASS" not in text and why.replace("11", "13" if lost else "11") in text
+        assert ("LOST 1 of 5" in text) == lost and ("INCONCLUSIVE" in text) == (not lost)
+    assert code == (1 if lost else 2)
+    saved.unlink()
+    code, out = check("first", log, OLD, NEW, "--save", saved)
+    assert code == 2 and all("INCONCLUSIVE" in text for text in (out, saved.read_text()))
+
+
+@pytest.mark.parametrize("leaving,staying", [(OLD, OLD), ("", NEW), (OLD, "")])
+def test_loss_needs_two_different_pods(tmp_path, leaving, staying):
+    # One pod both answered a call open at the start and took a new one, so only the names give it away.
+    log, saved = write(tmp_path / "log", *GOOD, (106, 131, "ok", OLD)), tmp_path / "delete.txt"
+    code, out = loss(log, "--leaving", leaving, "--staying", staying, "--save", saved)
+    for text in (out, saved.read_text()):
+        assert "INCONCLUSIVE" in text and "two different pods" in text and "PASS" not in text
+    assert code == 2
 
 
 def test_an_unfinished_last_line_is_read_again_while_the_log_is_being_written(tmp_path):

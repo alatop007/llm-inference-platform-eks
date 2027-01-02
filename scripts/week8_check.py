@@ -5,7 +5,7 @@ loss  LOG --began T [--draining T] --drained T --recovered T --leaving POD --sta
                    what a disruption lost, from week8_load.py's log. Times are `date +%s.%3N`
 spike DIR PROMPTS  week8-spike.sh's result and recording
 
---wait keeps looking while calls are open and the load generator is still running.
+--wait keeps looking while calls are open and the load generator is still running, even after a loss is found.
 --save adds the verdict to a file. Use it instead of tee, which hides the exit code.
 """
 import argparse
@@ -89,31 +89,31 @@ def first(calls, pods):
         else:
             code = 2
             lines.append(f"{pod} has finished no answer")
-    return code, lines
+    return code, "FOUND", lines, 0
 
 
 def loss(calls, began, draining, drained, recovered, leaving, staying):
     """Losses count from the disruption until two pods are ready again. The rest is about the drain itself."""
     window = [c for c in calls if c["start"] <= recovered and (c["end"] is None or c["end"] >= began)]
-    lost = [c for c in window if (c["result"] or "").startswith(LOST)]
-    if lost:
-        return 1, [f"LOST {len(lost)} of {len(window)} calls",
-                   *(f"  {c['result']}, sent {c['start'] - began:+.1f} s, ended {c['end'] - began:+.1f} s, call {c['id']}" for c in lost)]
-    unended = sum(c["result"] is None for c in window)
-    cancelled = sum(c["result"] == "cancelled" for c in window)
     ok = [c for c in window if c["result"] == "ok"]
+    lost = [c for c in window if (c["result"] or "").startswith(LOST)]
+    cancelled = sum(c["result"] == "cancelled" for c in window)
+    unresolved = sum(c["result"] is None for c in window)
+    counts = f"{len(window)} calls: {len(ok)} completed, {len(lost)} lost, {cancelled} cancelled, {unresolved} unresolved"
+    if lost:
+        more = [f"{unresolved} unresolved, so the loss may be higher"] if unresolved else []
+        return 1, f"LOST {len(lost)} of {len(window)} calls", [counts, *more, *(
+            f"{c['result']}, sent {c['start'] - began:+.1f} s, ended {c['end'] - began:+.1f} s, call {c['id']}" for c in lost)], unresolved
     on_it = sum(c["pod"] == leaving and c["start"] < draining < c["end"] for c in ok)
     fresh = sum(c["pod"] == staying and draining <= c["start"] < drained for c in ok)
     gaps = [why for bad, why in (
         (not window, "no calls in the window"),
-        (unended, f"{unended} without an ending"),
-        (cancelled, f"{cancelled} cancelled by the load generator"),
         (window and not on_it, f"no call was open on {leaving} when it began to leave"),
         (window and not fresh, f"{staying} answered no call sent during the drain")) if bad]
-    if gaps:
-        return 2, ["INCONCLUSIVE", *(f"  {g}" for g in gaps)]
-    return 0, [f"PASS: {len(window)} calls, all finished. {on_it} open on {leaving} when it began to leave, "
-               f"{fresh} sent during the drain and answered by {staying}"]
+    if gaps or unresolved or cancelled:
+        return 2, "INCONCLUSIVE", [counts, *gaps], unresolved
+    return 0, "PASS", [counts, f"{on_it} open on {leaving} when it began to leave, "
+                               f"{fresh} sent during the drain and answered by {staying}"], 0
 
 
 def moments(a):
@@ -127,24 +127,35 @@ def moments(a):
 
 def judge(a):
     """Exit code, what to print, and whether looking again could change it."""
+    def unusable(why):
+        return 2, ["INCONCLUSIVE", f"  {why}"], False
+
     try:
         active = being_written(a.log)  # before reading, so nothing written in between is missed
         calls, wrong, unfinished = read(a.log)
     except OSError as exc:
-        return 2, ["INCONCLUSIVE", f"  no log: {exc}"], False
+        return unusable(f"no log: {exc}")
     if a.what == "first":
-        code, lines = first(calls, a.pods)
+        code, verdict, lines, unresolved = first(calls, a.pods)
     else:
+        if not a.leaving or not a.staying or a.leaving == a.staying:
+            return unusable(f"need two different pods. Leaving is {a.leaving!r}, staying is {a.staying!r}")
         times, problem = moments(a)
         if problem:
-            return 2, ["INCONCLUSIVE", f"  {problem}"], False
-        code, lines = loss(calls, *times, a.leaving, a.staying)
-    if wrong or unfinished:
-        code = code or 2
-        lines += ["THE LOG IS BROKEN" if wrong else "THE LAST LINE IS UNFINISHED", *(f"  {w}" for w in wrong[:10])]
-    if code == 2 and not active:
-        lines.append("  nothing is writing this log any more, so waiting won't help")
-    return code, lines, active and not wrong
+            return unusable(problem)
+        code, verdict, lines, unresolved = loss(calls, *times, a.leaving, a.staying)
+    if wrong:
+        lines += ["the log is broken" + ", so there may be more" * (code == 1), *wrong[:10]]
+    if unfinished:
+        lines.append("the log's last line is unfinished")
+    if code == 0 and (wrong or unfinished):
+        code = 2
+    if code == 2:
+        verdict = "INCONCLUSIVE"
+    if (code == 2 or unresolved) and not active:
+        lines.append("nothing is writing this log any more, so waiting won't help")
+    again = unresolved or unfinished or (code == 2 and not wrong)
+    return code, [verdict, *(f"  {line}" for line in lines)], active and again
 
 
 def possible(text):
@@ -191,14 +202,14 @@ def main():
     one.add_argument("pods", nargs="+")
     two = does.add_parser("loss")
     two.add_argument("log")
-    two.add_argument("--began", required=True, help="the delete, or the Spot notice")
+    two.add_argument("--began", required=True, help="the delete, or when the Spot experiment was submitted")
     two.add_argument("--draining", help="when the pod began to leave, if that was later")
     two.add_argument("--drained", required=True, help="when that pod was gone")
     two.add_argument("--recovered", required=True, help="when two pods were ready again")
     two.add_argument("--leaving", required=True)
     two.add_argument("--staying", required=True)
     for sub in (one, two):
-        sub.add_argument("--wait", type=int, default=0, help="seconds to keep looking while it can't tell")
+        sub.add_argument("--wait", type=int, default=0, help="seconds to keep looking while calls are open")
         sub.add_argument("--save", type=Path, help="add the verdict to this file")
     three = does.add_parser("spike")
     three.add_argument("folder", type=Path)
@@ -212,7 +223,7 @@ def main():
         deadline = time.monotonic() + a.wait
         while True:
             code, lines, again = judge(a)
-            if code != 2 or not again or time.monotonic() >= deadline:
+            if not again or time.monotonic() >= deadline:
                 break
             time.sleep(1)
         print("\n".join(lines))
