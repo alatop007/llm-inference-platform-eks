@@ -31,7 +31,10 @@ card costs about a minute of quota. If that happens, paste the kernel into a not
 - `*-runs.csv`: one row per run, memory and kernel from the vLLM log, latency from the bench.
 - `<run>.log`, `<run>*.json`: the raw vLLM log and bench results. Numbers in docs come from these.
 - `quality-<variant>.jsonl` (quant only): the 30 answers, one at a time at temperature 0.
-- `calls-<arm>.jsonl` (routing only): one line per call, with the GPU that answered it.
+- `calls-<arm>.jsonl` (routing only): one line per call, with its start and end times and the GPU that answered.
+- `counters-<arm>.json` (routing only): the arm's start, end and each engine's cache counters before and after.
+  `cached_pct` comes from these. It is blank when there is no number, and the `cache` column says why: `off`,
+  `missing`, `reset` or `nothing looked up`.
 - `provenance.txt`: card, driver, vLLM and torch versions.
 - `<slug>.txt`: the kernel's own console log.
 

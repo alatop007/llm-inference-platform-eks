@@ -12,6 +12,11 @@ import week9
 CONTEXT = ["kubectl", "--context", "kind-llm-w9"]
 
 
+def line(pod, old, new):
+    _, why = week9.cached([old], [new])
+    return f"  {pod}: " + (f"{new[0] - old[0]:.0f} prompt tokens, {new[1] - old[1]:.0f} from cache" if why == "measured" else why)
+
+
 def main():
     name = sys.argv[1]
     week9.SESSIONS = int(sys.argv[2]) if len(sys.argv) > 2 else 24
@@ -25,16 +30,10 @@ def main():
         week9.until_ready(week9.ROUTER, *forwards, seconds=30)
         before = [week9.counters(p) for p in ports]
         rows = week9.conversations(f"{name}-{time.time():.0f}")
-        after = []
-        for port, old in zip(ports, before):
-            try:
-                after.append(week9.counters(port))
-            except OSError:  # this engine went away during the run
-                after.append(old)
+        after = [week9.counters(p) for p in ports]
         print(name, {k: v for k, v in week9.summary(rows, before, after).items() if v != ""})
         for pod, old, new in zip(pods, before, after):
-            asked, hit = (int(n - o) for n, o in zip(new, old))
-            print(f"  {pod}: {f'{asked} prompt tokens, {hit} from cache' if asked else 'no numbers'}")
+            print(line(pod, old, new))
         for result, n in Counter(r["result"] for r in rows if r["result"] != "ok").items():
             print(f"  {n} x {result}")
     finally:

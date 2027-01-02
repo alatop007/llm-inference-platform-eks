@@ -150,7 +150,7 @@ def until_ready(port, *procs, seconds=900):
 
 def call(port, messages, tokens):
     """One streamed answer. TTFT is the time to the first text, not to the headers."""
-    row = dict(result="cut off", ttft_ms=None, prompt_tokens=None, server="", text="")
+    row = dict(result="cut off", ttft_ms=None, prompt_tokens=None, server="", text="", start=round(time.time(), 3))
     body = json.dumps(dict(model="chat", messages=messages, max_tokens=tokens, temperature=0, ignore_eos=True,
                            stream=True, stream_options={"include_usage": True}))
     con = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
@@ -181,39 +181,61 @@ def call(port, messages, tokens):
             row["result"] = f"failed: {type(exc).__name__}"
     finally:
         con.close()
+        row["end"] = round(time.time(), 3)
     return row
 
 
 def counters(port):
-    """Prompt tokens looked up in the prefix cache, and tokens found."""
-    text = fetch(f"http://127.0.0.1:{port}/metrics").decode()
+    """Prompt tokens looked up in the prefix cache, and tokens found. None when vLLM doesn't say."""
+    try:
+        text = fetch(f"http://127.0.0.1:{port}/metrics").decode()
+    except OSError:
+        return [None, None]
     found = [re.findall(rf"^vllm:prefix_cache_{name}_total(?:{{.*}})? (\S+)$", text, re.M) for name in ("queries", "hits")]
-    return [sum(map(float, f)) for f in found]
+    return [sum(map(float, f)) if f else None for f in found]
 
 
-def summary(rows, before, after):
+def cached(before, after, caching=True):
+    """Percent of prompt tokens read from the cache. Blank, with the reason, when nothing was measured."""
+    if not caching:
+        return "", "off"
+    pairs = [(b, a) for old, new in zip(before, after) for b, a in zip(old, new)]
+    if any(None in pair for pair in pairs):
+        return "", "missing"
+    if any(a < b for b, a in pairs):  # the engine restarted
+        return "", "reset"
+    asked, hit = (sum(a[i] - b[i] for a, b in zip(after, before)) for i in (0, 1))
+    return (round(100 * hit / asked, 1), "measured") if asked else ("", "nothing looked up")
+
+
+def summary(rows, before, after, caching=True):
     """first: the prompt is new to every server. repeat: some server has seen it. all: what users get."""
     ok = [r for r in rows if r["result"] == "ok"]
     first = [r["ttft_ms"] for r in ok if r["turn"] == 0]
     repeat = [r["ttft_ms"] for r in ok if r["turn"] > 0]
     every = [r["ttft_ms"] for r in ok]
-    asked, hit = (sum(a[i] - b[i] for a, b in zip(after, before)) for i in (0, 1))
+    share, why = cached(before, after, caching)
     served = [sum(r["server"].endswith(f":{p}") for r in ok) for p in PORTS]
     return dict(calls=len(rows), failed=len(rows) - len(ok), prompt_tokens=round(statistics.median(r["prompt_tokens"] for r in ok)),
                 first_p50_ms=round(statistics.median(first), 1) if first else "", repeat_p50_ms=round(statistics.median(repeat), 1),
-                repeat_p95_ms=p95(repeat), all_p50_ms=round(statistics.median(every), 1), all_p95_ms=p95(every), cached_pct=round(100 * hit / asked, 1) if asked else 0.0,
+                repeat_p95_ms=p95(repeat), all_p50_ms=round(statistics.median(every), 1), all_p95_ms=p95(every), cached_pct=share, cache=why,
                 per_gpu="/".join(map(str, served)) if any(served) else "")
 
 
-def measure(arm, ports, work):
+def measure(arm, ports, work, caching=True):
     before = [counters(p) for p in ports]
     began = time.time()
     rows = work()
-    seconds = round(time.time() - began, 1)
+    ended = time.time()
+    after = [counters(p) for p in ports]
+    seconds = round(ended - began, 1)
     with open(OUT / f"calls-{arm}.jsonl", "w") as f:
         for r in rows:
             f.write(json.dumps({k: v for k, v in r.items() if k != "text"}) + "\n")
-    row = dict(arm=arm, **summary(rows, before, [counters(p) for p in ports]), seconds=seconds)
+    engines = {p: dict(before=b, after=a) for p, b, a in zip(ports, before, after)}
+    (OUT / f"counters-{arm}.json").write_text(json.dumps(
+        dict(began=round(began, 3), ended=round(ended, 3), seconds=seconds, caching=caching, engines=engines)) + "\n")
+    row = dict(arm=arm, **summary(rows, before, after, caching), seconds=seconds)
     print(row, flush=True)
     return row
 
@@ -239,7 +261,7 @@ def cache_runs():
             until_ready(PORTS[0], proc)
             for i, (at_once, calls) in enumerate(CACHE_LOADS):
                 yield measure(f"cache-{name}-c{at_once}", PORTS[:1],
-                              lambda: shared_prompt(PORTS[0], "everyone", at_once, calls, new=i == 0))
+                              lambda: shared_prompt(PORTS[0], "everyone", at_once, calls, new=i == 0), caching)
         finally:
             stop(proc)
 

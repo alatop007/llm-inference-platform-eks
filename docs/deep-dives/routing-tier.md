@@ -36,13 +36,17 @@ open itself (`active-request-scorer`) instead of reading vLLM's queue (`queue-sc
 **Follow-up turns start about four times sooner and the work finishes about 30% sooner. p95 over every call
 does not improve with any policy.**
 
-The slowest calls are first turns, and there the limit is the hardware. Reading one new prompt takes about
-0.95 s. 16 at once over two GPUs is 8 each, so the last one waits about 7.6 s however well they are spread.
-Shorter prompts, fewer at once or more GPUs fix that. Routing does not.
+Why not: p95 here is set by the slowest 13 of 256 calls. In all six cache-aware passes those 13 were first
+turns, which no server has seen. With random, 6 to 10 of them were. Faster follow-ups leave that group alone.
+
+What a first turn has to wait for is my estimate, not a measured bound. Reading one new prompt alone took
+about 0.95 s. 16 at once over two GPUs is 8 each, so if they are read one after another the last waits about
+7.6 s. The longest waits were 7.8 s and up, which fits. Shorter prompts, fewer at once or more GPUs should
+lower it. I didn't test those.
 
 Routing can make it worse. In one default pass 16 new conversations arrived within 0.6 s and all went to the
 same GPU: 13 calls waiting there, none on the other, and a longest wait of 15.7 s. Counting open calls kept
-the longest wait next to the 7.6 s floor both times.
+the longest wait at 7.8 and 7.9 s, next to the 7.6 s estimate.
 
 ## Where the default policy fails: one shared prompt
 
@@ -94,7 +98,7 @@ Worth it for long prompts, big models and fast networks. Calculated, not run.
 - Cache-aware routing, with the router counting its own open calls.
 - Cap each vLLM at what its latency target allows, and refuse work when the queue is full. Autoscaling on
   queue depth needs the cap too.
-- Size the fleet for new prompts per second. No routing policy removes that cost.
+- Size the fleet for new prompts per second. Each one has to be read once, whichever server gets it.
 - Watch calls per replica next to the cached share. A high cached share can mean one overloaded server.
 - Keep random as the baseline, and compare p95 over every call, first turns included.
 
@@ -114,6 +118,7 @@ make kaggle-routing
 ```
 
 Numbers: [wk9-routing.csv](../../benchmarks/wk9-routing.csv). Every call: [wk9/](../../benchmarks/wk9/) and
-[wk9b/](../../benchmarks/wk9b/).
+[wk9b/](../../benchmarks/wk9b/). `cached_pct` is 0.0 in the `cache-off` rows because caching was off, not
+because lookups missed. Later runs leave it blank and say why, and keep each engine's raw counters.
 On Kubernetes, with simulated engines: [lab/routing/](../../lab/routing/). There the default policy had 73% of
 prompt tokens cached and random 51%, and a third replica got calls in its first run.

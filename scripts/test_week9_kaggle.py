@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import sys
 import threading
@@ -44,6 +45,7 @@ def test_call(status, events, done, result, answer):
     server.server_close()
     assert (row["result"], row["text"]) == (result, answer)
     assert (row["ttft_ms"] is not None) == bool(answer)
+    assert row["end"] >= row["start"] > 1.7e9
 
 
 def test_nobody_listening():
@@ -60,7 +62,43 @@ def test_summary():
     assert got["calls"] == 22 and got["failed"] == 1
     assert (got["first_p50_ms"], got["repeat_p50_ms"], got["repeat_p95_ms"]) == (900, 10.5, 19)
     assert (got["all_p50_ms"], got["all_p95_ms"]) == (11, 20)
-    assert got["cached_pct"] == 50 and got["per_gpu"] == "21/0"
+    assert (got["cached_pct"], got["cache"]) == (50, "measured") and got["per_gpu"] == "21/0"
+
+
+@pytest.mark.parametrize("before,after,caching,share,why", [
+    ([[100, 10]], [[300, 60]], True, 25, "measured"),
+    ([[100, 10]], [[300, 10]], True, 0, "measured"),
+    ([[0, 0]], [[0, 0]], False, "", "off"),
+    ([[0, 0]], [[0, 0]], True, "", "nothing looked up"),
+    ([[None, None]], [[None, None]], True, "", "missing"),
+    ([[100, 10], [0, 0]], [[300, 60], [None, None]], True, "", "missing"),
+    ([[100, 10], [500, 400]], [[300, 60], [200, 150]], True, "", "reset"),
+])
+def test_no_cache_share_is_not_a_share_of_zero(before, after, caching, share, why):
+    assert week9.cached(before, after, caching) == (share, why)
+
+
+def test_a_run_saves_its_times_and_raw_counters(monkeypatch, tmp_path):
+    monkeypatch.setattr(week9, "OUT", tmp_path)
+    readings = iter([[10, 5], [20, 5], [110, 55], [20, 5]])
+    monkeypatch.setattr(week9, "counters", lambda port: next(readings))
+    row = dict(result="ok", ttft_ms=5, prompt_tokens=7, server="", text="x", turn=1, start=1.0, end=2.0)
+    got = week9.measure("arm", (8001, 8002), lambda: [row])
+    saved = json.loads((tmp_path / "counters-arm.json").read_text())
+    assert saved["engines"] == {"8001": {"before": [10, 5], "after": [110, 55]}, "8002": {"before": [20, 5], "after": [20, 5]}}
+    assert saved["ended"] >= saved["began"] > 0 and saved["seconds"] == got["seconds"]
+    call = json.loads((tmp_path / "calls-arm.jsonl").read_text())
+    assert (call["start"], call["end"]) == (1.0, 2.0) and "text" not in call
+    assert (got["cached_pct"], got["cache"]) == (50, "measured")
+
+
+def test_the_kind_script_says_why_an_engine_has_no_number():
+    spec = importlib.util.spec_from_file_location("week9_load", Path(__file__).with_name("week9-load.py"))
+    load = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(load)
+    assert load.line("pod/a", [100, 10], [300, 60]) == "  pod/a: 200 prompt tokens, 50 from cache"
+    assert load.line("pod/a", [100, 10], [None, None]) == "  pod/a: missing"
+    assert load.line("pod/a", [100, 10], [20, 0]) == "  pod/a: reset"
 
 
 def test_counters(monkeypatch):
@@ -68,6 +106,16 @@ def test_counters(monkeypatch):
             "vllm:external_prefix_cache_hits_total{engine=\"0\"} 9.0\n")
     monkeypatch.setattr(week9, "fetch", lambda url: page.encode())
     assert week9.counters(1) == [2048, 1500]
+
+
+def test_missing_counters_are_not_zero(monkeypatch):
+    monkeypatch.setattr(week9, "fetch", lambda url: b"vllm:prefix_cache_queries_total 2048.0\n")
+    assert week9.counters(1) == [2048, None]
+
+    def gone(url):
+        raise ConnectionRefusedError
+    monkeypatch.setattr(week9, "fetch", gone)
+    assert week9.counters(1) == [None, None]
 
 
 def test_arms_share_no_cached_prefix(monkeypatch):
