@@ -202,6 +202,11 @@ def number(text):
         return math.nan
 
 
+def plain(reading):
+    """JSON has no NaN or infinity, so those are saved as text."""
+    return [v if v is None or math.isfinite(v) else str(v) for v in reading]
+
+
 def cached(before, after, caching=True):
     """Percent of prompt tokens read from the cache. Blank, with the reason, when nothing was measured."""
     if not caching:
@@ -244,9 +249,9 @@ def measure(arm, ports, work, caching=True):
     with open(OUT / f"calls-{arm}.jsonl", "w") as f:
         for r in rows:
             f.write(json.dumps({k: v for k, v in r.items() if k != "text"}) + "\n")
-    engines = {p: dict(before=b, after=a) for p, b, a in zip(ports, before, after)}
+    engines = {p: dict(before=plain(b), after=plain(a)) for p, b, a in zip(ports, before, after)}
     (OUT / f"counters-{arm}.json").write_text(json.dumps(
-        dict(began=round(began, 3), ended=round(ended, 3), seconds=seconds, caching=caching, engines=engines)) + "\n")
+        dict(began=round(began, 3), ended=round(ended, 3), seconds=seconds, caching=caching, engines=engines), allow_nan=False) + "\n")
     row = dict(arm=arm, **summary(rows, before, after, caching), seconds=seconds)
     print(row, flush=True)
     return row

@@ -35,6 +35,7 @@ card costs about a minute of quota. If that happens, paste the kernel into a not
 - `counters-<arm>.json` (routing only): the arm's start, end and each engine's cache counters before and after.
   `cached_pct` comes from these. It is blank when there is no number, and the `cache` column says why: `off`,
   `missing`, `invalid` (negative, not a number, or more hits than lookups), `reset` or `nothing looked up`.
+  A counter that isn't a number is saved as text, like `"nan"`, so the file stays valid JSON.
 - `provenance.txt`: card, driver, vLLM and torch versions.
 - `<slug>.txt`: the kernel's own console log.
 

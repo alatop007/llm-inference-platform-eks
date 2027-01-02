@@ -99,6 +99,20 @@ def test_a_run_saves_its_times_and_raw_counters(monkeypatch, tmp_path):
     assert (got["cached_pct"], got["cache"]) == (50, "measured")
 
 
+def test_a_garbled_counter_still_leaves_valid_json(monkeypatch, tmp_path):
+    monkeypatch.setattr(week9, "OUT", tmp_path)
+    readings = iter([[10, 5], [0, 0], [float("nan"), float("inf")], [-float("inf"), None]])
+    monkeypatch.setattr(week9, "counters", lambda port: next(readings))
+    row = dict(result="ok", ttft_ms=5, prompt_tokens=7, server="", text="x", turn=1, start=1.0, end=2.0)
+    got = week9.measure("arm", (8001, 8002), lambda: [row])
+
+    def refuse(constant):
+        raise AssertionError(f"{constant} is not JSON")
+    saved = json.loads((tmp_path / "counters-arm.json").read_text(), parse_constant=refuse)
+    assert saved["engines"]["8001"]["after"] == ["nan", "inf"] and saved["engines"]["8002"]["after"] == ["-inf", None]
+    assert got["cached_pct"] == ""
+
+
 def test_the_kind_script_says_why_an_engine_has_no_number():
     spec = importlib.util.spec_from_file_location("week9_load", Path(__file__).with_name("week9-load.py"))
     load = importlib.util.module_from_spec(spec)
