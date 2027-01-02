@@ -1,4 +1,4 @@
-.PHONY: lab-up plan up down destroy-check load-test kaggle-sweep kaggle-quant kaggle-routing
+.PHONY: lab-up plan up down status destroy-check load-test kaggle-sweep kaggle-quant kaggle-routing
 
 # The laptop holds one model at a time. On a bigger host: make lab-up LAB_MODELS="small chat"
 LAB_MODELS ?= small
@@ -14,7 +14,7 @@ lab-up:
 	@kubectl --context $(KIND) -n week7 rollout status deployment/gateway --timeout=3m
 	@kubectl --context $(KIND) -n monitoring apply -f monitoring/servicemonitors.yaml
 
-plan up down destroy-check:
+plan up down status destroy-check:
 	@bash scripts/week7-cloud.sh $@
 
 load-test:

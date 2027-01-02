@@ -32,9 +32,9 @@ wait
 
 enough() { [[ $1 =~ ^[0-9.]+$ ]] && awk -v a="$1" -v b="$2" 'BEGIN { exit !(a >= b) }'; }
 gpu=$(< "$tmp/gpu") cpu=$(< "$tmp/cpu") eks=$(< "$tmp/eks") ami=$(< "$tmp/ami") score=$(< "$tmp/score")
-if enough "$gpu" 12; then say ok "GPU Spot quota $gpu vCPUs, room for three g5.xlarge"
-elif enough "$gpu" 8; then say WARN "GPU Spot quota $gpu vCPUs: in the drill, the replacement waits for the old node to go"
-else say FAIL "GPU Spot quota is '$gpu' vCPUs, need 8 and want 12"; fi
+if enough "$gpu" 12; then say ok "GPU Spot quota $gpu vCPUs: room for a third g5.xlarge, if AWS has one to sell"
+elif enough "$gpu" 8; then say WARN "GPU Spot quota $gpu vCPUs: skip the Spot drill, no room for the replacement"
+else say FAIL "GPU Spot quota is '$gpu' vCPUs. Two g5.xlarge need 8, the drill 12"; fi
 if enough "$cpu" 4; then say ok "standard Spot quota $cpu vCPUs"; else say FAIL "standard Spot quota is '$cpu' vCPUs, need 4"; fi
 if [[ $eks == STANDARD_SUPPORT ]]; then say ok "EKS 1.35 is in standard support"; else say FAIL "EKS 1.35 is '$eks'"; fi
 if [[ $ami =~ ^ami-[0-9a-f]+$ ]]; then say ok "NVIDIA node image $ami"; else say FAIL "no NVIDIA node image for EKS 1.35"; fi

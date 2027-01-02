@@ -70,9 +70,15 @@ spec:
             - "8000"
             - --shutdown-timeout
             - "90"
+            # Every answer then says which pod wrote it, in system_fingerprint
+            - --fingerprint-mode
+            - custom
+            - --fingerprint-value
+            - $(POD_NAME)
           ports:
             - {name: http, containerPort: 8000}
           env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
             - {name: HF_HOME, value: /models/hf}
             - {name: HF_HUB_OFFLINE, value: "1"}
             - {name: VLLM_NO_USAGE_STATS, value: "1"}

@@ -18,13 +18,18 @@ connection per call they stop within 0.6 s, and no call failed in two runs.
 
 **You need quota for one more GPU than the limit.** With both GPUs in use, Karpenter ordered the
 replacement within 3 s, so three nodes ran at once. Nodes that are leaving don't count towards the
-NodePool limit. For two `g5.xlarge` that means 12 Spot vCPUs, not 8.
+NodePool limit. For two `g5.xlarge` that means 12 Spot vCPUs, not 8. Quota only allows the third node. AWS
+still has to have one.
 
 **The replacement comes from the other zone.** Karpenter 1.9.5 avoids the interrupted type and zone for
 3 minutes. That is from its source, not a test.
 
 **Deleting one of two busy pods lost nothing.** Run on 2027-01-01 with fake engines, the real chart and
 24 calls at once: 3 calls were still open when the pod began to shut down, and all of them finished.
+
+**Right after a scale-out it is close.** The old pod still holds most of the queue. Deleted straight away on
+2027-01-02, it had 19 calls left and needed 62 of its 90 s, at a guessed 12 ms per token. None of the 87 calls
+was lost, but slower tokens or longer answers would have been cut off.
 
 With one replica there is nothing to take over: calls fail until the new pod has loaded the model.
 
@@ -37,19 +42,29 @@ Creating it interrupts nothing. Both the experiment and its role are limited to 
 Have two replicas serving, on two nodes, with calls running so there is something to lose:
 
 ```bash
-python scripts/week8_load.py load.jsonl --at-once 24 --tokens 2000   # needs httpx. Ctrl-C prints the count
+python scripts/week8_load.py load.jsonl --at-once 24 --tokens 2000   # needs httpx
 ```
 
-AWS picks one tagged instance at random, and picks again on every run. So a dry run doesn't tell you
-which one goes. Check that everything with the tag is a GPU node of yours, then dry run, then the real
-one:
+Then, with `scripts/week8-env.sh` sourced:
 
 ```bash
-aws ec2 describe-instances --filters Name=tag:SpotDrill,Values=llm-w7 Name=instance-state-name,Values=running \
-  --query 'Reservations[].Instances[].InstanceId'
-id=TEMPLATE_ID   # terraform output spot_drill_template_id
-aws fis start-experiment --experiment-template-id $id --experiment-options actionsMode=skip-all
-aws fis start-experiment --experiment-template-id $id
+python3 scripts/week8_drill.py preview   # AWS picks a target and does nothing to it
+python3 scripts/week8_drill.py live      # asks first. Costs money, can't be undone
 ```
 
-The last one costs money and can't be undone once sent.
+AWS picks one tagged instance at random, and picks again on every run. So `live` refuses unless the dry run
+passed, the tagged instances are exactly the two nodes serving `chat`, the quota is 12 and 20 minutes are
+left. It looks at the nodes again after you confirm. A dry run doesn't test the role's permissions.
+
+## Was anything lost?
+
+Counting lines that aren't `ok` is not enough: an empty log counts as zero too, and so does one that never
+recorded the calls still open. So the load generator logs each call before sending it and again when it ends,
+and every answer names the pod that wrote it. The chart sets vLLM's `system_fingerprint` to the pod name.
+
+```bash
+python3 scripts/week8_check.py loss load.jsonl --began T --ended T --leaving POD --staying POD
+```
+
+It says `PASS` only if every call in that window finished, at least one was open on the pod that left, and the
+other pod answered new ones. Missing evidence is `INCONCLUSIVE`, exit code 2.

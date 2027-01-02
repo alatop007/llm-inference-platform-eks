@@ -36,6 +36,12 @@ def test_autoscaled_release():
         assert metric in out and metric in dashboard
 
 
+def test_every_answer_names_its_pod():
+    out = render().stdout
+    assert "--fingerprint-mode\n            - custom\n            - --fingerprint-value\n            - $(POD_NAME)" in out
+    assert "{name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}" in out
+
+
 @pytest.mark.parametrize("name", ["max", "queue", "kv"])
 def test_values_reach_the_scaled_object(name):
     value = {"max": "3", "queue": "7", "kv": "0.91"}[name]

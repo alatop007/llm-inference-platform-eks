@@ -54,7 +54,9 @@ The [GPU NodePool](../lab/eks/nodepool-gpu-spot.yaml) gets its own check. Three 
 `g5.xlarge` Spot nodes, and Karpenter refused the third: `all available instance types exceed limits`.
 So with two models running, neither can scale out.
 
-This says nothing about Spot capacity, quota, IAM, image pulls or the GPU driver. Those need AWS.
+This says nothing about Spot capacity, quota, IAM, image pulls or the GPU driver. Those need AWS. When the
+EKS run exists, compare it stage by stage: queue to node ordered, ordered to joined, joined to placed. Don't
+subtract one total from the other. This one ends before any image pull or model load.
 
 ## The second replica has to get calls
 
@@ -104,6 +106,8 @@ helm upgrade --install keda keda --repo https://kedacore.github.io/charts --vers
 helm -n week7 upgrade --install vllm-small charts/vllm -f lab/values/small-cpu.yaml -f lab/values/autoscale.yaml
 scripts/week8-spike.sh OUT_DIR 24 48 330
 ```
+
+It exits non-zero if a call failed, the result is incomplete or there are no queue readings.
 
 On a single small node, scale the Deployment to 0 before the second command. A rolling update needs
 room for two pods and would wait forever.
