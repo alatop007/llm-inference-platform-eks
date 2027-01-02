@@ -22,6 +22,9 @@ request failed. "At once" is a cap on open calls, not a rate per second.
   was 30.13 ms in the worst run, half its target. That is a percentile: the longest single gap was 448 ms,
   at 16.
 - **Memory is not.** The KV cache peaked at 3.5% full.
+- **GPU utilization can't tell these rows apart.** Its median was 100% at 1, 4, 8 and 16 at once
+  ([t4-gpu.csv](wk7/t4-gpu.csv), the seven runs that have a GPU log). So it
+  [doesn't drive the autoscaler](../docs/decisions/002-autoscaling.md).
 - **The card was at its power limit in every clock sample.** The pass at 16 ran on a cooler card at
   1,335 MHz, the miss with a clock log at 1,155 MHz. That fits, but three runs do not prove it.
 - The first run at 1 was a third slower than the second. It has no clock log and I can't explain it.

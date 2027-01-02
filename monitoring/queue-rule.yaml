@@ -1,0 +1,20 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: chat-queue
+  namespace: monitoring
+  labels: {release: kps}
+spec:
+  groups:
+    - name: inference-chat
+      rules:
+        - alert: ChatQueueSustained
+          # The autoscaler's own query and threshold. scripts/test_week10_rule.py keeps them the same.
+          expr: sum(vllm:num_requests_waiting{namespace="week7",service="vllm-chat"}) > 5
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: More than 5 chat requests have been waiting for 2 minutes
+            description: >-
+              A new GPU node takes longer than that, so this also fires during a normal scale-out.
+              If no second replica is on its way, see docs/runbooks/inference.md.

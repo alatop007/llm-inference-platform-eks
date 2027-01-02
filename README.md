@@ -1,89 +1,118 @@
-# llm-inference-platform-eks
+# Serving language models on Kubernetes
 
-vLLM inference on Kubernetes, heading to EKS: a model-router gateway, autoscaling on queue depth
-and KV-cache pressure, observability and cost per token.
+How do you know a second GPU is helping? I started by counting replicas. Then I ran a test with fake engines:
+the new replica was Ready, and it answered **none of 112 ordinary calls**. My gateway was still reusing its
+connections to the old one.
 
-**Status:** the Helm chart, gateway and monitoring run on kind. The EKS Terraform passes its tests
-against a mock AWS provider but has never been applied. `make up` creates paid AWS resources, and
-asks you to type a confirmation first.
+So this repo follows a request from the gateway to the pod that finishes it. A scale-out is done when the new
+replica has written its first whole answer, not when Kubernetes says Ready.
 
-## Results so far
+It serves two Qwen models with vLLM, behind one gateway, and adds a replica when requests start to queue.
 
-All on free hardware.
+**Status (2027-01-02):** the model numbers below are real, from free T4s and a laptop CPU. Scaling was rehearsed
+with simulated nodes. **Nothing has run on EKS yet**, so there is no EKS latency, no cost per million tokens and no
+real Spot interruption here.
 
-| Question | Result | Details |
-|---|---|---|
-| How far does batching go? (Llama-3.1-8B AWQ, T4, 128 requests) | 159 tok/s at `--max-num-seqs 8`, 273 at the default | [kv-cache-math](docs/deep-dives/kv-cache-math.md) |
-| fp16, AWQ, GPTQ or FP8? (Qwen2.5-3B, T4) | int4 is 1.5x fp16 at concurrency 16; 6 of 30 answers got worse; FP8 output was broken | [report](benchmarks/wk6-quant.md), [matrix](docs/deep-dives/quantization.md) |
-| R2 or Hugging Face for cold starts? (Qwen2.5-0.5B, kind, CPU) | no winner: median 204 s and 217 s | [report](benchmarks/wk6-coldstart.md) |
-| Does deleting the pod cut off its answer? (Qwen2.5-0.5B, kind, CPU) | no, 5 of 5 finished; new calls fail for about 4.5 minutes with one replica | [report](benchmarks/wk7-drain.md) |
-| How many requests at once can a T4 serve? (Qwen2.5-1.5B, fp16) | 8, with p95 TTFT at 854 ms; 16 missed the 1.5 s target in 2 of 3 runs | [report](benchmarks/wk7-serving.md) |
-| What does the prefix cache save? (Qwen2.5-1.5B, T4, 2,000-token system prompt) | median first token from about 900 ms to 92 ms | [routing tier](docs/deep-dives/routing-tier.md) |
-| Does cache-aware routing beat random? (two T4s, llm-d router) | follow-up turns start about 4x sooner; p95 over all calls is no better, because the slowest calls are all first turns | [routing tier](docs/deep-dives/routing-tier.md) |
-| Can it backfire? (same, everyone shares one prompt) | yes: without `--max-num-seqs`, 161 of 161 calls went to one GPU, twice. Letting the router count its own open calls fixes it | [routing tier](docs/deep-dives/routing-tier.md) |
-| How fast does a queue turn into a new node? (KEDA and Karpenter, simulated node) | 8 s to order it, 93 s until the replica lands on it | [autoscaling](docs/autoscaling.md) |
-| Does the new replica get calls? (fake engines, 16 at once) | not at first: 0 of 56 until the gateway stopped reusing connections, then about half | [autoscaling](docs/autoscaling.md) |
-
-None of the 3B formats met a 1.5 s p95 TTFT target at concurrency 16.
-
-## Run it
-
-Kaggle T4 runs need a Kaggle API token. See [kaggle/README.md](kaggle/README.md).
-
-```bash
-make kaggle-sweep    # batching sweep
-make kaggle-quant    # quantization comparison
-make kaggle-routing  # prefix cache, and routing across two T4s
-```
-
-The cold-start test needs Docker, kind, kubectl, the AWS CLI, the `hf` CLI and a private
-Cloudflare R2 bucket called `models`. Put a read and write token in `.r2-upload.env` and a
-read-only token in `.r2.env`, both mode 600, four lines each:
-
-```
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-AWS_ENDPOINT_URL_S3=https://<account-id>.r2.cloudflarestorage.com
-AWS_DEFAULT_REGION=auto
-```
-
-```bash
-make models-upload   # copy the pinned model to R2 and check names and sizes
-make cold-start      # six pod starts on a throwaway kind cluster, about 25 minutes
-```
-
-The vLLM pods are limited to 8 GiB. `make cold-start` will not overwrite
-`benchmarks/wk6-coldstart.csv`, so move it aside first.
-
-Before spending anything on EKS, check the account. This is read-only: GPU quota, Spot prices, the EKS
-version and the node image.
-
-```bash
-AWS_PROFILE=... scripts/week8-preflight.sh
-```
-
-## Target architecture
+## What serves a request
 
 ```mermaid
 flowchart LR
-    Client --> Gateway
-    Gateway --> A[vLLM, model A]
-    Gateway --> B[vLLM, model B]
-    A & B -->|/metrics| Prometheus --> Grafana
-    Prometheus --> KEDA -->|replicas| A & B
-    KEDA -.->|pending pods| Karpenter --> GPU[GPU spot nodes]
+    Client --> Gateway["Gateway, FastAPI"]
+    Gateway -->|small| S["vLLM, Qwen2.5-0.5B"]
+    Gateway -->|chat| C["vLLM, Qwen2.5-1.5B<br/>1 or 2 replicas"]
+    R2[("Model files in R2")] -->|init container| S & C
+    S & C -->|metrics| Prometheus --> Grafana
+    Prometheus -->|queue, KV cache| KEDA["KEDA and HPA"]
+    KEDA -->|replicas| C
+    C -.->|pod with no room| Karpenter
+    Karpenter -.->|Spot GPU node| C
 ```
 
-## Layout
+The gateway picks the model, not the least busy GPU. Which replica should get a conversation is a separate
+[routing experiment](docs/deep-dives/routing-tier.md). There is room for two GPUs: two copies of `chat`, or one of
+each model.
 
+## Check it in five minutes, free
+
+Needs Git and Python 3. It reads the saved results and starts nothing.
+
+```bash
+git clone https://github.com/alatop007/llm-inference-platform-eks.git
+cd llm-inference-platform-eks
+python3 - <<'PY'
+import csv
+def rows(name):
+    return list(csv.DictReader(open(f"benchmarks/{name}.csv", newline="")))
+for n in ("4", "8", "16"):
+    runs = [r for r in rows("wk7-serving") if r["concurrency"] == n and r["prompt_cache"] == "cold"]
+    print(n, "at once:", ", ".join(r["ttft_p95_ms"] + " ms " + r["verdict"] for r in runs))
+for gateway in ("reuses connections", "new connection per call"):
+    runs = [r for r in rows("wk8-spread")
+            if (r["gateway"], r["calls"], r["phase"]) == (gateway, "plain", "two replicas")]
+    old, new = (sum(int(r[pod]) for r in runs) for pod in ("first", "second"))
+    print(f"{gateway}: the new replica answered {new} of {old + new}")
+PY
 ```
-benchmarks/   results, plots, reports
-docs/         deep dives, SLOs, error budget, autoscaling, Spot
-kaggle/       free T4 experiments
-lab/          kind config, pod manifests, simulated nodes, the llm-d router
-scripts/      one script per make target
-charts/       the vLLM Helm chart, with autoscaling
-gateway/      routes by model name
-monitoring/   dashboard and scrape config
-terraform/    EKS, tested but never applied
+
+```text
+4 at once: 450.6 ms pass, 456.0 ms pass
+8 at once: 854.5 ms pass, 836.9 ms pass
+16 at once: 1542.7 ms miss, 1557.4 ms miss, 1455.5 ms pass
+reuses connections: the new replica answered 0 of 112
+new connection per call: the new replica answered 95 of 180
 ```
+
+## Measurements
+
+One T4, Qwen2.5-1.5B in fp16, 100 requests per run, 512 tokens in and 256 out. TTFT is the time to the first token,
+ITL the gap between tokens. The targets are p95 TTFT under 1,500 ms and p95 ITL under 60 ms.
+
+| Requests at once | Output tok/s | p95 TTFT, ms | p95 ITL, ms | Runs inside both targets |
+|---:|---|---|---|---|
+| 4 | 209, 206 | 451, 456 | 18, 18 | 2 of 2 |
+| **8** | 334, 335 | 854, 837 | 21, 21 | **2 of 2** |
+| 16 | 471, 480, 513 | 1,543, 1,557, 1,455 | 28, 27, 25 | 1 of 3 |
+
+So the limit is 8 per T4. 9 to 15 are untested. [Report](benchmarks/wk7-serving.md)
+
+| Question | Answer |
+|---|---|
+| Does GPU utilization say when to scale? | no: [100% with 1 request open, and with 16](docs/decisions/002-autoscaling.md) |
+| Is a smaller format better? (3B, T4) | int4 is [1.5x fp16 at 16 at once](benchmarks/wk6-quant.md), and 6 of 30 answers got worse. FP8 was fast and wrong on all 30 |
+| Does deleting a pod cut off its answer? (0.5B, CPU) | no, [5 of 5 finished](benchmarks/wk7-drain.md). With one replica, 27 of 31 new calls failed meanwhile |
+| How fast does a queue become a node? (simulated) | [8 s to order it, 93 s until the pod lands](docs/autoscaling.md). No image pull or model load in that |
+| Does cache-aware routing help? (two T4s) | follow-ups start [about 4x sooner](docs/deep-dives/routing-tier.md). p95 over all calls is no better |
+| Can it backfire? (same) | yes: with one shared prompt and no cap, 161 of 161 calls went to one GPU |
+| Queue to first whole answer on EKS, cost per million tokens, calls lost to Spot | **not measured yet** |
+
+How each number was taken, and the rest of them: [methodology](benchmarks/methodology.md).
+
+## Design decisions
+
+- [vLLM as the engine](docs/decisions/001-serving-engine.md): the same one on a T4, a laptop GPU and a CPU.
+- [Scale on the queue, not GPU utilization](docs/decisions/002-autoscaling.md): with my own numbers.
+- [Spot only, no on-demand fallback](docs/decisions/003-gpu-capacity.md): a lab can wait for a GPU. A product can't.
+- [The EKS setup](docs/decisions/week7-eks.md): network, versions, teardown order.
+
+## Find your way around
+
+| | |
+|---|---|
+| Serving | [gateway](gateway/app.py), [Helm chart](charts/vllm/), [scaling triggers](charts/vllm/templates/scaledobject.yaml) |
+| Running it | [SLOs](docs/slo.md), [runbook](docs/runbooks/inference.md), [dashboard](monitoring/inference.json), [queue alert](monitoring/queue-rule.yaml), [Spot drill](docs/spot.md) |
+| Repeat a T4 run | `make kaggle-sweep`, `kaggle-quant` or `kaggle-routing`, free with a [Kaggle token](kaggle/README.md) |
+| Repeat a laptop run | [cold start](benchmarks/wk6-coldstart.md#reproduce), [autoscaling](docs/autoscaling.md#run-it), [routing](lab/routing/), all on kind |
+| EKS, **paid** | [terraform/](terraform/), tested against a mock provider, never applied. `make up` creates paid resources and asks first |
+
+The tests are free and offline once installed. They need Python 3.12, Helm, and Docker for the alert rule:
+
+```bash
+pip install -r gateway/requirements.txt pytest pyyaml
+python -m pytest -q gateway/test_app.py scripts/test_week*.py
+```
+
+## What's next
+
+1. The EKS run: queue to first whole answer, cost per million tokens, and a real Spot interruption.
+2. Shorter prompts against long new ones. First turns set p95 here, and no router made them faster.
+3. How much spare capacity to keep, when a new GPU takes longer to arrive than a burst lasts.

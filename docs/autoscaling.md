@@ -3,6 +3,7 @@
 KEDA 2.21.2 adds a vLLM replica when more than 5 requests are waiting. Tested 2026-12-27 on kind with
 Qwen2.5-0.5B on CPU, not on a GPU yet. Settings: [autoscale.yaml](../lab/values/autoscale.yaml) and the
 chart's [scaledobject.yaml](../charts/vllm/templates/scaledobject.yaml).
+Why the queue and not GPU utilization: [decision 002](decisions/002-autoscaling.md).
 
 ## Cap the running requests, or there is no queue
 
@@ -65,8 +66,8 @@ the pod it first reached. Fake engines, 16 calls at once, not streaming:
 
 | Gateway | Calls to the new replica | Median time |
 |---|---|---|
-| Reuses connections | 0 of 56, in two runs | 4.0 s, no change |
-| New connection per call | 53 of 93, then 42 of 87 | 4.0 s to 2.0 s |
+| Reuses connections | 0 of 56 in each of two runs, 0 of 112 together | 4.0 s, no change |
+| New connection per call | 53 of 93, then 42 of 87: 95 of 180 together | 4.0 s to 2.0 s |
 
 Streaming calls spread either way, because the gateway closes those connections itself. So did plain
 calls above 20 open connections, by accident, which is how a heavier test missed this. Every phase:

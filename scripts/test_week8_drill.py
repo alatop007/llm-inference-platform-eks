@@ -110,7 +110,7 @@ exit 1
 """)
         (tools / tool).chmod(0o755)
 
-    def run(action, typed="INTERRUPT llm-w7\n", minutes=60, slow=None, wait=4, **change):
+    def run(action, typed="INTERRUPT llm-w7\n", minutes=60, slow=None, wait=8, **change):
         for old in answers.glob("*.slow"):
             old.unlink()
         for key, seconds in (slow or {}).items():

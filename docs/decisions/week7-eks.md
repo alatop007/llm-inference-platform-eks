@@ -10,7 +10,7 @@ Decided 2026-12-27. Written and tested against a mock AWS provider, not applied 
 | Private nodes behind one NAT gateway | Nodes get no public address. One NAT is enough for a lab, and it bills by the hour even when idle |
 | Public API open to one `/32` only | Only my own address can reach it. Nodes use the private endpoint |
 | Two `t3.large` Spot nodes for controllers and Grafana | The full stack did not fit on one in the toolkit |
-| One `g5.xlarge` Spot GPU per pod, two at most | Enough for two models, or one model with a second replica, not both. No on-demand fallback, so no surprise price |
+| One `g5.xlarge` Spot GPU per pod, two at most | Enough for two models, or one model with a second replica, not both. No on-demand fallback, so no surprise price: [decision 003](003-gpu-capacity.md) |
 | GPU disks at 400 MB/s | The vLLM image is 10 GB, and the default disk writes 125 MB/s. A few cents a day. The gain isn't measured yet |
 
 ## What could go wrong

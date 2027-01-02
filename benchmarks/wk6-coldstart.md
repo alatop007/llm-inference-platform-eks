@@ -23,3 +23,22 @@ Read with care:
 - R2 always ran first within a round.
 - The laptop was busy with other containers and its swap was full.
 - One home connection. A cloud node sees different bandwidth to both.
+
+## Reproduce
+
+Needs Docker, kind, kubectl, the AWS CLI, the `hf` CLI and a private Cloudflare R2 bucket called `models`. Put a read
+and write token in `.r2-upload.env` and a read-only one in `.r2.env`. Both are gitignored. Mode 600, four lines each:
+
+```text
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+AWS_ENDPOINT_URL_S3=https://<account-id>.r2.cloudflarestorage.com
+AWS_DEFAULT_REGION=auto
+```
+
+```bash
+make models-upload   # copy the pinned model to R2 and check names and sizes
+make cold-start      # six pod starts on a throwaway kind cluster, about 25 minutes
+```
+
+The vLLM pods are limited to 8 GiB. `make cold-start` won't overwrite `wk6-coldstart.csv`, so move it aside first.
