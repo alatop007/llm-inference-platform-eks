@@ -18,8 +18,9 @@ request failed. "At once" is a cap on open calls, not a rate per second.
 
 ## What it means
 
-- **The first token is the limit.** Its p95 goes from 126 ms at 1 to about 1,500 ms at 16. The token gap
-  never went above 30 ms.
+- **The first token is the limit.** Its p95 goes from 126 ms at 1 to about 1,500 ms at 16. The p95 token gap
+  was 30.13 ms in the worst run, half its target. That is a percentile: the longest single gap was 448 ms,
+  at 16.
 - **Memory is not.** The KV cache peaked at 3.5% full.
 - **The card was at its power limit in every clock sample.** The pass at 16 ran on a cooler card at
   1,335 MHz, the miss with a clock log at 1,155 MHz. That fits, but three runs do not prove it.
