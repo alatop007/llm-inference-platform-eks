@@ -58,11 +58,15 @@ instances are exactly the two nodes serving `chat`, and the dry run passed for t
 you confirm, it checks all of that again, then the account, the quota (12) and the time (20 minutes before
 teardown). A dry run doesn't test the role's permissions.
 
-`live` then watches until AWS says the interruption **and** the experiment completed and two pods serve again. Both
-must still be serving at the end: a short recovery is a time, not a result. It writes the times to `spot.env`.
+`live` then watches until AWS says the interruption **and** the experiment completed, two pods are Ready again, and the
+replacement has written a whole answer to a real call. Ready only means `/health` answers. Both pods must still be
+Ready at the end: a short recovery is a time, not a result. It writes the times to `spot.env`.
+
+The proof comes from `$DAY/load.jsonl`, so `live` refuses to start unless `week8_load.py` is writing it.
 
 Submitting the experiment is not the notice. AWS can refuse, or take a while. The notice counts as seen when
-Karpenter records `SpotInterrupted` for the node, and only then is there a time from notice to recovery.
+Karpenter records `SpotInterrupted` for the node, and only then is there a time from notice to recovery. That event has
+Karpenter's clock on it: if it lands after the drain it caused, the clocks disagree and that time isn't given either.
 
 | Exit | Meaning |
 |---|---|
@@ -81,10 +85,10 @@ and every answer names the pod that wrote it. The chart sets vLLM's `system_fing
 ```bash
 . "$DAY/spot.env"
 python3 scripts/week8_check.py loss load.jsonl --began "$SPOT_SUBMITTED" --draining "$DRAINING" --drained "$DRAINED" \
-  --recovered "$RECOVERED" --leaving "$LEAVING" --staying "$STAYING" --save verdict.txt
+  --recovered "$ANSWERED" --leaving "$LEAVING" --staying "$STAYING" --save verdict.txt
 ```
 
-Losses count from the submission until two pods are ready again. It says `PASS` only if every call in that window
+Losses count from the submission until the replacement's first whole answer. It says `PASS` only if every call in that window
 finished, at least one was open on the pod when it began to leave, and the other pod answered one sent during the
 drain. Missing evidence is `INCONCLUSIVE`, exit code 2. So is a log with a garbled line, an impossible time or a
 call that ended twice, unless a loss is already known.

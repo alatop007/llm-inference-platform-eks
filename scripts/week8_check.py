@@ -205,7 +205,7 @@ def main():
     two.add_argument("--began", required=True, help="the delete, or when the Spot experiment was submitted")
     two.add_argument("--draining", help="when the pod began to leave, if that was later")
     two.add_argument("--drained", required=True, help="when that pod was gone")
-    two.add_argument("--recovered", required=True, help="when two pods were ready again")
+    two.add_argument("--recovered", required=True, help="when two pods were ready again. In the Spot drill, when the replacement had answered a call")
     two.add_argument("--leaving", required=True)
     two.add_argument("--staying", required=True)
     for sub in (one, two):

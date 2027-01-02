@@ -1,15 +1,18 @@
-"""week8_drill.py with a fake aws, kubectl and terraform."""
+"""week8_drill.py with a fake aws, kubectl, terraform and load generator."""
+import contextlib
+import fcntl
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from scripts import week8_drill
+import week8_drill
 
 ROOT = Path(__file__).resolve().parents[1]
 A, B, OTHER = "i-0aaaaaaaaaaaaaaaa", "i-0bbbbbbbbbbbbbbbb", "i-0cccccccccccccccc"
@@ -36,7 +39,7 @@ def pods(*on, ready="True", going=()):
 
 
 def events(node=None, at="NOW"):
-    """Karpenter's own record that the notice arrived. NOW becomes the time of the call."""
+    """Karpenter's own record that the notice arrived. NOW becomes the time the experiment was submitted, LATE an hour more."""
     return json.dumps({"items": [{"reason": "SpotInterrupted", "involvedObject": {"kind": "Node", "name": node},
                                   "metadata": {"creationTimestamp": at}, "firstTimestamp": at, "eventTime": None}] if node else []})
 
@@ -50,8 +53,38 @@ LIVE = dict(pods="\n".join([*DRAIN, pods(A), pods(A, OTHER)]), get_experiment=ex
             list_experiment_resolved_targets='{"resolvedTargets": []}\n' + resolved(B))
 
 
+@contextlib.contextmanager
+def load(log):
+    """week8_load.py, as far as the drill can tell: holds the lock, and logs calls answered by load.pod."""
+    def write():
+        for n in range(10**6):
+            at = round(time.time(), 3)
+            call = dict(id=f"{n:032x}", at=at)
+            f.write(json.dumps(call | dict(event="start")) + "\n")
+            f.write(json.dumps(call | dict(event="end", started=at, pod=load.pod, result=load.result)) + "\n")
+            f.flush()
+            if over.wait(0.1):
+                return
+
+    load.pod, load.result, over = "chat-0cc", "ok", threading.Event()
+    with log.open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        writer = threading.Thread(target=write)
+        writer.start()
+        load.stop = lambda: (over.set(), writer.join(), fcntl.flock(f, fcntl.LOCK_UN))
+        try:
+            yield
+        finally:
+            load.stop()
+
+
 @pytest.fixture
 def drill(tmp_path):
+    with load(tmp_path / "load.jsonl"):
+        yield fake_tools(tmp_path)
+
+
+def fake_tools(tmp_path):
     tools, answers = tmp_path / "bin", tmp_path / "answers"
     tools.mkdir()
     answers.mkdir()
@@ -59,6 +92,8 @@ def drill(tmp_path):
     for tool in ("aws", "kubectl", "terraform"):
         (tools / tool).write_text(f"""#!/bin/bash
 echo "{tool} $*" >> {tmp_path}/calls
+if [[ " $* " == *" start-experiment "* ]]; then date +%s > {tmp_path}/submitted; fi
+at() {{ date -u -d "@$(( $(< {tmp_path}/submitted) + $1 ))" +%Y-%m-%dT%H:%M:%SZ; }}
 for word in "$@"; do
   f={answers}/$word
   [[ -f $f ]] || continue
@@ -66,7 +101,9 @@ for word in "$@"; do
   line=$(head -1 "$f")
   if (( $(wc -l < "$f") > 1 )); then sed -i 1d "$f"; fi
   if [[ $line == FAIL ]]; then exit 1; fi
-  echo "${{line//NOW/$(date -u +%Y-%m-%dT%H:%M:%SZ)}}"
+  if [[ $line == *NOW* ]]; then line=${{line//NOW/$(at 0)}}; fi
+  if [[ $line == *LATE* ]]; then line=${{line//LATE/$(at 3600)}}; fi
+  echo "$line"
   exit 0
 done
 exit 1
@@ -161,10 +198,49 @@ def test_live_submits_one_experiment_and_times_the_drain(drill):
     assert code == 0 and len(fired) == 1, out
     got = saved(drill)
     assert (got["LEAVING"], got["STAYING"], got["SPOT_EXPERIMENT"]) == ("chat-0bb", "chat-0aa", "EXP1")
-    times = [got[k] for k in ("SPOT_SUBMITTED", "DRAINING", "DRAINED", "RECOVERED")]
+    times = [got[k] for k in ("SPOT_SUBMITTED", "DRAINING", "DRAINED", "RECOVERED", "ANSWERED")]
     assert all(len(t.split(".")[1]) == 3 for t in times) and [float(t) for t in times] == sorted(map(float, times))
     assert abs(float(times[0]) - time.time()) < 30 and float(times[0]) < float(times[1]) < float(times[2])
     assert json.loads((drill.folder / "spot-EXP1.json").read_text())["targets"] == [B]
+
+
+@pytest.mark.parametrize("pod,result", [("chat-0aa", "ok"), ("chat-0cc", "cut off"), ("chat-0cc", "bad answer")])
+def test_a_ready_replacement_that_answers_nothing_is_not_a_result(drill, pod, result):
+    assert drill("preview")[0] == 0
+    load.pod, load.result = pod, result
+    code, out, fired = drill("live", wait=3, **LIVE)
+    assert code == 2 and len(fired) == 1 and "a whole answer from chat-0cc" in out, out
+    assert "RECOVERED" in saved(drill) and "ANSWERED" not in saved(drill)
+    load.pod, load.result = "chat-0cc", "ok"
+    code, out, _ = drill("follow", **LIVE | dict(pods=pods(A, OTHER)))
+    assert code == 0 and "whole answer from chat-0cc" in out
+    assert float(saved(drill)["ANSWERED"]) >= float(saved(drill)["RECOVERED"])
+
+
+@pytest.mark.parametrize("damage", ["{oops", None], ids=["garbled", "gone"])
+def test_a_log_that_cannot_be_trusted_proves_no_answer(drill, damage):
+    assert drill("preview")[0] == 0
+    load.pod = "chat-0aa"
+    assert drill("live", wait=2, **LIVE)[0] == 2
+    load.stop()
+    log = drill.folder / "load.jsonl"
+    at = round(time.time(), 3)
+    answer = dict(id="after", at=at, started=at, pod="chat-0cc", result="ok")
+    log.write_text("".join(json.dumps(answer | dict(event=e)) + "\n" for e in ("start", "end")) + f"{damage}\n")
+    if damage is None:
+        log.unlink()
+    code, out, _ = drill("follow", wait=2, **LIVE | dict(pods=pods(A, OTHER)))
+    assert code == 2 and "load.jsonl" in out and "ANSWERED" not in saved(drill) and "Traceback" not in out, out
+
+
+def test_live_needs_the_load_running(drill):
+    assert drill("preview")[0] == 0
+    load.stop()
+    code, out, fired = drill("live", **LIVE)
+    assert code == 1 and "load" in out and not fired and "Type INTERRUPT" not in out
+    (drill.folder / "load.jsonl").unlink()
+    code, out, fired = drill("live", **LIVE)
+    assert code == 1 and "load" in out and not fired and "Traceback" not in out
 
 
 def test_a_second_experiment_is_never_submitted(drill):
@@ -191,6 +267,35 @@ def test_the_time_from_notice_to_recovery_needs_the_notice(drill):
     got = saved(drill)
     assert code == 0 and "notice reached Karpenter" in out and "Notice to recovery" in out
     assert float(got["SPOT_SUBMITTED"]) <= float(got["NOTICED"]) <= float(got["RECOVERED"])
+
+
+def test_a_notice_after_its_own_drain_gives_no_duration(drill):
+    assert drill("preview")[0] == 0
+    code, out, _ = drill("live", **LIVE, events=events("node-0bb", "LATE"))
+    assert code == 0 and "clocks disagree" in out and "Notice to" not in out and "-" not in out.split("Submission to")[1]
+    assert "NOTICED" not in saved(drill)
+    assert "3600" not in out and json.loads((drill.folder / "spot-EXP1.json").read_text())["notices"]  # the evidence stays
+
+
+@pytest.mark.parametrize("noticed,possible", [(99.999, False), (100, True), (103, True), (105, True), (105.001, False), (109, False), (200, False)])
+def test_a_notice_belongs_between_submission_and_drain(noticed, possible):
+    spot = dict(SPOT_SUBMITTED="100.000", DRAINING="105.000", RECOVERED="110.000", NOTICED=f"{noticed:.3f}")
+    assert week8_drill.notice_fits(spot) is possible
+
+
+def test_the_earliest_notice_counts(drill):
+    both = json.loads(events("node-0bb", "LATE"))["items"] + json.loads(events("node-0bb"))["items"]
+    assert drill("preview")[0] == 0
+    code, out, _ = drill("live", **LIVE, events=json.dumps({"items": both}))
+    assert code == 0 and "Notice to" in out and "clocks disagree" not in out
+
+
+def test_times_that_run_backwards_prove_nothing(drill):
+    assert drill("preview")[0] == 0 and drill("live", **LIVE)[0] == 0
+    env = drill.folder / "spot.env"  # the laptop's clock was set back during the drill
+    env.write_text(env.read_text().replace(saved(drill)["SPOT_SUBMITTED"], f"{time.time() + 500:.3f}"))
+    code, out, _ = drill("follow", **LIVE | dict(pods=pods(A, OTHER)))
+    assert code == 2 and "out of order" in out and "Submission to" not in out
 
 
 @pytest.mark.parametrize("seen", [events(), events("node-0aa"), events("node-0bb", "2027-01-01T00:00:00Z"), "{oops", None],
@@ -325,13 +430,15 @@ def test_everything_is_checked_again_after_the_confirmation(drill, change, why):
     assert code != 0 and why in out and not fired, out
 
 
-@pytest.mark.parametrize("slow", ["nothing", "the answer", "the last checks"])
-def test_time_lost_since_the_first_check_can_stop_the_drill(drill, monkeypatch, slow):
+@pytest.mark.parametrize("slow", ["nothing", "the answer", "the last checks", "the load stops"])
+def test_what_changes_since_the_first_check_can_stop_the_drill(drill, monkeypatch, slow):
     assert drill("preview")[0] == 0
     clock, seen, account = [0], [], week8_drill.account
 
     def answer(_):
         clock[0] += 41 * 60 * (slow == "the answer")
+        if slow == "the load stops":
+            load.stop()
         return "INTERRUPT llm-w7"
 
     def check(until):
@@ -353,5 +460,7 @@ def test_time_lost_since_the_first_check_can_stop_the_drill(drill, monkeypatch, 
     fired = [c for c in (drill.folder / "calls").read_text().splitlines() if "start-experiment" in c]
     if slow == "nothing":
         assert stopped.value.code == 0 and len(fired) == 1
+    elif slow == "the load stops":
+        assert "load" in stopped.value.code and not fired
     else:
         assert "minutes to teardown" in stopped.value.code and not fired

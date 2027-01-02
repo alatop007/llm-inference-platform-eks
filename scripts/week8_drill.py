@@ -5,8 +5,9 @@ live      submits the real experiment, once, then follows it. It costs money and
 follow    watches the experiment that was submitted. It submits nothing, so run it again whenever live was cut short
 
 Times and pod names go to $DAY/spot.env, for week8_check.py. Submitting is not the notice: that has arrived only when
-Karpenter says so. Exit 0: AWS says the interruption and the experiment both completed, and the two pods that
-recovered still serve. 1: it failed, or was never submitted. 2: unclear, so look and don't submit another.
+Karpenter says so. And Ready is not serving: the replacement must write a whole answer to a call in $DAY/load.jsonl,
+so week8_load.py has to be running. Exit 0: AWS says the interruption and the experiment both completed, the replacement
+has answered, and both pods are still Ready. 1: it failed, or was never submitted. 2: unclear, so look and don't submit another.
 """
 import argparse
 import json
@@ -21,6 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+
+import week8_check
 
 MINUTES_LEFT = 20  # the drill and the teardown after it
 LONGEST = 30  # seconds any one command may take
@@ -150,6 +153,34 @@ def parse(ts):
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
 
 
+def notice_fits(spot):
+    """The notice comes after the submission and before the drain it causes. If not, Karpenter's clock and this one disagree."""
+    return float(spot["SPOT_SUBMITTED"]) <= float(spot["NOTICED"]) <= float(spot["DRAINING"])
+
+
+def load_is_running(log):
+    try:
+        running = week8_check.being_written(log)
+    except OSError:
+        running = False
+    if not running:
+        sys.exit(f"no load is writing {log}, so nothing could show that the replacement answers. Nothing submitted")
+
+
+def whole_answer(log, pod, since):
+    """When the pod finished its first answer after that, and to which call. Raises what is missing."""
+    try:
+        calls, wrong, _ = week8_check.read(log)
+    except OSError:
+        raise Failed(f"{log.name}, which can't be read") from None
+    if wrong:
+        raise Failed(f"a {log.name} that can be trusted ({wrong[0]})")
+    done = [(c["end"], c["id"]) for c in calls if c["pod"] == pod and c["result"] == "ok" and c["end"] >= since]
+    if not done:
+        raise Failed(f"a whole answer from {pod} in {log.name}")
+    return min(done)
+
+
 def unexpected(targets, nodes):
     if len(targets) != 1:
         return f"AWS resolved {len(targets)} targets, not 1"
@@ -210,7 +241,7 @@ def live(saved, passed, wait, every):
     nothing_submitted_yet(saved)
     if not passed.exists():
         sys.exit("no dry run has passed: run preview first")
-    stop = teardown(os.environ.get("W7_STOP_UTC"))
+    stop, log = teardown(os.environ.get("W7_STOP_UTC")), saved.with_name("load.jsonl")
 
     def as_previewed():
         template_id, nodes = template(stop), eligible(stop)
@@ -221,6 +252,7 @@ def live(saved, passed, wait, every):
     left = enough_time(stop)
     account(stop)
     as_previewed()
+    load_is_running(log)
     try:
         typed = input(f"{left} minutes to teardown. This takes one GPU node away for good.\nType INTERRUPT llm-w7: ")
     except EOFError:
@@ -229,6 +261,7 @@ def live(saved, passed, wait, every):
         sys.exit("not approved, nothing submitted")
     enough_time(stop)
     template_id, nodes = as_previewed()
+    load_is_running(log)
     account(stop)
     enough_time(stop)
 
@@ -306,9 +339,10 @@ def follow(saved, _passed, wait, every):
                     spot["LEAVING"] = nodes[targets[0]][0]
                     spot["STAYING"] = next(pod for instance, (pod, _) in nodes.items() if instance != targets[0])
                     print(f"{spot['LEAVING']} leaves, {spot['STAYING']} stays", flush=True)
-                for node, at in evidence.get("notices", []):
-                    if targets and node == nodes[targets[0]][1] and at >= int(submitted):  # the event has no fractions
-                        note("NOTICED", max(at, submitted), f"notice reached Karpenter for {node}")
+                # The event has no fractions of a second.
+                seen = [at for node, at in evidence.get("notices", []) if targets and node == nodes[targets[0]][1] and at >= int(submitted)]
+                if seen:
+                    note("NOTICED", max(min(seen), submitted), f"notice reached Karpenter for {nodes[targets[0]][1]}")
                 actions = sorted({a["state"]["status"] for a in evidence.get("experiment", {}).get("actions", {}).values()})
                 if over and (state["status"] != "completed" or actions != ["completed"]):
                     save(saved, spot)
@@ -327,9 +361,15 @@ def follow(saved, _passed, wait, every):
             if fresh and gone and staying in serving and (others := sorted(serving - {staying})):
                 spot.setdefault("REPLACEMENT", others[0])
                 note("RECOVERED", looked, f"two ready pods again: {staying} and {spot['REPLACEMENT']}")
+            # The first recovery is only a time. Both pods must still be Ready when this ends.
+            replacement, unproven = spot.get("REPLACEMENT"), ""
+            if replacement and "ANSWERED" not in spot:
+                try:
+                    at, call = whole_answer(saved.with_name("load.jsonl"), replacement, float(spot["RECOVERED"]))
+                    note("ANSWERED", at, f"first whole answer from {replacement}, call {call}")
+                except Failed as missing:
+                    unproven = str(missing)
             save(saved, spot)
-            # The first recovery is only a time. Both pods must still serve when this ends.
-            replacement = spot.get("REPLACEMENT")
             absent = [pod for pod in (staying, replacement) if pod not in serving] if replacement and present is not None else []
 
             waiting = [what for what, missing in {
@@ -338,6 +378,7 @@ def follow(saved, _passed, wait, every):
                 f"{leaving} to leave": leaving and not gone,
                 "two ready pods": not replacement,
                 f"{' and '.join(absent)} to be ready": absent,
+                unproven: unproven,
             }.items() if missing]
             if fresh and not waiting:
                 break
@@ -351,10 +392,20 @@ def follow(saved, _passed, wait, every):
     if "DRAINING" not in spot:
         print(f"{experiment} completed, but nobody saw {leaving} drain, so its losses can't be checked. {NO_MORE}")
         sys.exit(2)
-    recovered = float(spot["RECOVERED"])
-    print(f"{experiment} completed, and so did its interruption. Submission to recovery: {recovered - submitted:.0f} s. "
-          + (f"Notice to recovery: about {recovered - float(spot['NOTICED']):.0f} s" if "NOTICED" in spot
-             else "How long after the notice is unknown: nobody saw the notice arrive"))
+    at = {key: float(spot[key]) for key in ("SPOT_SUBMITTED", "DRAINING", "DRAINED", "RECOVERED", "ANSWERED")}
+    if list(at.values()) != sorted(at.values()):
+        print(f"{experiment} completed, but its times are out of order, so this clock was changed: {at}. Don't quote them. {NO_MORE}")
+        sys.exit(2)
+    if "NOTICED" not in spot:
+        notice = "How long after the notice is unknown: nobody saw the notice arrive"
+    elif notice_fits(spot):
+        notice = f"Notice to recovery: about {at['RECOVERED'] - float(spot['NOTICED']):.0f} s"
+    else:
+        notice = "How long after the notice is unknown: the clocks disagree, Karpenter's puts it after the drain it caused"
+        del spot["NOTICED"]  # the event itself stays in the experiment's file
+        save(saved, spot)
+    print(f"{experiment} completed, and so did its interruption. Submission to recovery: {at['RECOVERED'] - submitted:.0f} s, "
+          f"to the replacement's first whole answer: {at['ANSWERED'] - submitted:.0f} s. {notice}")
     sys.exit(0)
 
 
