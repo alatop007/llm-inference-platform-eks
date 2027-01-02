@@ -13,7 +13,8 @@ CLEAN = {"get-caller-identity": ACCOUNT, "L-3819A6DF": "12.0", "L-34B43A08": "32
          "get-parameter": "ami-0abc", "get-spot-placement-scores": "7",
          "describe-spot-price-history": "g5.xlarge\tus-east-1a\t0.4\ng5.xlarge\tus-east-1b\t0.5"}
 CLEAN |= {op: "[]" for op in ("list-clusters", "describe-instances", "describe-nat-gateways", "describe-load-balancers", "describe-volumes",
-                              "describe-addresses", "describe-repositories", "describe-vpcs", "describe-log-groups")}
+                              "describe-addresses", "describe-repositories", "describe-vpcs", "describe-log-groups",
+                              "list-experiment-templates", "list-roles", "list-queues", "list-rules", "list-aliases")}
 NO_CLUSTER = "!An error occurred (ResourceNotFoundException) when calling the DescribeCluster operation: No cluster found for name: llm-w7."
 CLEAN["describe-cluster"] = NO_CLUSTER
 VPC, CLUSTER = "module.vpc.aws_vpc.this[0]", "module.eks.aws_eks_cluster.this[0]"
@@ -63,9 +64,12 @@ case "$*" in *"state list"*) cat {tmp_path}/state.txt;; esac
 
 
 @pytest.mark.parametrize("change", [{}, {"said": {"describe-instances": '["leftover"]'}}, {"said": {"describe-repositories": '["leftover"]'}},
+                                    {"said": {"list-experiment-templates": '["leftover"]'}}, {"said": {"list-roles": '["leftover"]'}},
+                                    {"said": {"list-queues": '["leftover"]'}}, {"said": {"list-aliases": '["leftover"]'}},
+                                    {"said": {"list-queues": "null"}}, {"said": {"list-roles": None}},
                                     {"said": {"describe-volumes": None}}, {"said": {"describe-addresses": ""}},
                                     {"said": {"get-caller-identity": "000000000000"}}, {"AWS_REGION": "us-west-2"}],
-                         ids=["clean", "ec2", "ecr", "denied", "blank", "account", "region"])
+                         ids=["clean", "ec2", "ecr", "drill", "roles", "queue", "key", "null", "roles denied", "denied", "blank", "account", "region"])
 def test_only_a_verified_empty_region_passes(cloud, change):
     code, out, _ = cloud("destroy-check", **change)
     assert (code == 0) == (not change) and ("Inventory complete" in out) == (not change), out
@@ -121,3 +125,23 @@ def test_status_after_a_create_that_failed_halfway(cloud, cluster, resources, co
     got, out, calls = cloud("status", resources=resources, said={"describe-cluster": cluster})
     assert got == code and text in out, out
     assert " apply " not in calls and " destroy " not in calls
+
+
+def test_destroy_check_tells_a_leftover_from_a_failed_lookup(cloud):
+    code, out, _ = cloud("destroy-check", said={"list-roles": '["a", "b"]'})
+    assert code != 0 and "Roles: 2 left" in out and "lookup failed" not in out
+    code, out, _ = cloud("destroy-check", said={"list-queues": None, "list-roles": '["a"]'})
+    assert code != 0 and "Queue: lookup failed" in out and "Roles: 1 left" in out and "do not assume clean" in out
+
+
+def test_role_lookup_finds_the_ones_not_named_after_the_cluster(cloud):
+    _, _, calls = cloud("destroy-check")
+    query = next(c for c in calls.splitlines() if "list-roles" in c)
+    assert all(name in query for name in ("llm-w7", "KarpenterController-", "cpu-eks-node-group-"))
+
+
+def test_status_shows_leftovers_but_fails_when_a_lookup_does(cloud):
+    code, out, _ = cloud("status", resources=[VPC], said={"describe-vpcs": '["v"]'})
+    assert code == 0 and "LabVPC: 1 left" in out
+    code, out, _ = cloud("status", resources=[VPC], said={"describe-vpcs": '["v"]', "describe-volumes": None})
+    assert code != 0 and "EBS: lookup failed" in out and "do not assume clean" in out

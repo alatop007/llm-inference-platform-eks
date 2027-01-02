@@ -14,44 +14,58 @@ actual=$(cloud sts get-caller-identity --query Account --output text)
 printf 'Approved account matched, region %s\n' "$AWS_REGION"
 if [[ $action == identity ]]; then exit 0; fi
 
-empty() {
-  local label=$1 ids
+left=0 unknown=0
+# check LABEL aws-arguments. Sorts the answer into empty, left, or AWS didn't say.
+check() {
+  local label=$1 found count
   shift
-  if ! ids=$(cloud "$@" --output json); then
+  if ! found=$(cloud "$@" --output json) || ! count=$(python3 -c 'import json, sys
+found = json.load(sys.stdin)
+print(len(found) if type(found) is list else sys.exit(1))' <<<"$found" 2> /dev/null); then
     printf '%s: lookup failed\n' "$label" >&2
-    return 1
+    unknown=1
+  elif (( count )); then
+    printf '%s: %s left. Look at it privately\n' "$label" "$count" >&2
+    left=1
+  else
+    printf '%s: empty\n' "$label"
   fi
-  if ! python3 -c 'import json,sys
-data=json.load(sys.stdin)
-if data != []:
-    sys.exit("Resources remain or the response was not a list")' <<<"$ids"; then
-    printf '%s: inspect this inventory privately\n' "$label" >&2
-    return 1
-  fi
-  printf '%s: empty\n' "$label"
 }
 
 inventory() {
-  local failed=0
-  empty EKS eks list-clusters --query clusters || failed=1
-  empty EC2 ec2 describe-instances --filters Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down \
-    --query 'Reservations[].Instances[].InstanceId' || failed=1
-  empty NAT ec2 describe-nat-gateways --filter Name=state,Values=pending,available,deleting \
-    --query 'NatGateways[].NatGatewayId' || failed=1
-  empty ELBv2 elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerArn' || failed=1
-  empty ClassicELB elb describe-load-balancers --query 'LoadBalancerDescriptions[].LoadBalancerName' || failed=1
-  empty EBS ec2 describe-volumes --query 'Volumes[].VolumeId' || failed=1
-  empty EIP ec2 describe-addresses --query 'Addresses[].PublicIp' || failed=1
-  empty ECR ecr describe-repositories --query 'repositories[].repositoryName' || failed=1
-  empty LabVPC ec2 describe-vpcs --filters Name=tag:Project,Values=llm-inference-platform-eks \
-    --query 'Vpcs[].VpcId' || failed=1
-  empty LabLogs logs describe-log-groups --log-group-name-prefix /aws/eks/llm-w7/ \
-    --query 'logGroups[].logGroupName' || failed=1
-  (( failed == 0 )) || die "Inventory incomplete; do not assume clean"
+  check EKS eks list-clusters --query clusters
+  check EC2 ec2 describe-instances --filters Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down \
+    --query 'Reservations[].Instances[].InstanceId'
+  check NAT ec2 describe-nat-gateways --filter Name=state,Values=pending,available,deleting \
+    --query 'NatGateways[].NatGatewayId'
+  check ELBv2 elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerArn'
+  check ClassicELB elb describe-load-balancers --query 'LoadBalancerDescriptions[].LoadBalancerName'
+  check EBS ec2 describe-volumes --query 'Volumes[].VolumeId'
+  check EIP ec2 describe-addresses --query 'Addresses[].PublicIp'
+  check ECR ecr describe-repositories --query 'repositories[].repositoryName'
+  check LabVPC ec2 describe-vpcs --filters Name=tag:Project,Values=llm-inference-platform-eks \
+    --query 'Vpcs[].VpcId'
+  check LabLogs logs describe-log-groups --log-group-name-prefix /aws/eks/llm-w7/ \
+    --query 'logGroups[].logGroupName'
+  # The names come from the Terraform plan. Two of the roles don't mention the cluster.
+  check DrillTemplate fis list-experiment-templates \
+    --query "experimentTemplates[?tags.Name=='llm-w7-spot-drill'].id"
+  check Roles iam list-roles --query "Roles[?contains(RoleName,'llm-w7') || starts_with(RoleName,'KarpenterController-') \
+    || starts_with(RoleName,'cpu-eks-node-group-')].RoleName"
+  # AWS leaves the list out when there is no queue, and [?@] turns that into an empty one.
+  check Queue sqs list-queues --queue-name-prefix Karpenter-llm-w7 --query '[QueueUrls][] | [?@]'
+  check EventRules events list-rules --name-prefix Karpenter --query 'Rules[].Name'
+  check Key kms list-aliases --query "Aliases[?AliasName=='alias/eks/llm-w7'].AliasName"
+  (( unknown == 0 )) || die "Some lookups failed; do not assume clean"
+}
+
+clean() {
+  inventory
+  (( left == 0 )) || die "Something is left; not clean"
   printf 'Inventory complete for the listed checks only\n'
 }
 
-if [[ $action == destroy-check ]]; then inventory; exit 0; fi
+if [[ $action == destroy-check ]]; then clean; exit 0; fi
 [[ -f terraform/week7.tf && -f terraform/.terraform.lock.hcl ]] || die "Use the serving repo root"
 [[ ${W7_STATE:-} == "$HOME/.local/state/llm-w7/$W7_ACCOUNT-$AWS_REGION" ]] || die "Wrong state path"
 [[ -z ${TF_CLI_ARGS:-}${TF_CLI_ARGS_init:-}${TF_CLI_ARGS_apply:-}${TF_CLI_ARGS_destroy:-}${TF_CLI_ARGS_plan:-} ]] \
@@ -63,9 +77,9 @@ vars=(-var="approved_account_id=$W7_ACCOUNT" -var="operator_cidr=${W7_CIDR:?Appr
       -var="region=$AWS_REGION" -var=name=llm-w7 -var=k8s_version=1.35 -var=karpenter_version=1.9.5)
 state="$W7_STATE/terraform.tfstate"
 if [[ $action == down || $action == status ]]; then
-  [[ -s $state ]] || die "No dedicated state: recover it and inspect AWS; do not guess"
+  [[ -s $state ]] || die "No dedicated state: recover it, or run destroy-check and account for everything; do not guess"
 else
-  inventory
+  clean
   support=$(cloud eks describe-cluster-versions --cluster-versions 1.35 \
     --query 'clusterVersions[0].versionStatus' --output text)
   [[ $support == STANDARD_SUPPORT ]] || die "Recheck EKS support and the version pair"
@@ -83,7 +97,7 @@ if [[ $action == status ]]; then
   fi
   printf 'EKS: %s\n' "$eks"
   (( in_aws == in_state )) || die "AWS and the Terraform state disagree about the cluster. Stop here and work out who made it"
-  (inventory) || true
+  inventory
   exit 0
 fi
 if [[ $action == down ]]; then

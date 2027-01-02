@@ -7,6 +7,7 @@ was never accounted for. week8_check.py reads the log.
 """
 import argparse
 import asyncio
+import fcntl
 import json
 import random
 import signal
@@ -126,4 +127,5 @@ if __name__ == "__main__":
     cli.add_argument("--url", default="http://127.0.0.1:18080")
     a = cli.parse_args()
     with open(a.out, "x") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # tells week8_check.py that more may come
         asyncio.run(run(a.url, a.model, a.at_once, a.tokens, a.seconds, f, a.drain))

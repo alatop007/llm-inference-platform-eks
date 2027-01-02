@@ -1,145 +1,357 @@
 """Interrupt one GPU node for real, and only after a dry run. From the repo root, after `source scripts/week8-env.sh`:
 
 preview   AWS picks a target and does nothing. It doesn't test the role's right to interrupt
-live      sends the two-minute notice. It costs money and can't be taken back
+live      sends the two-minute notice, once, then follows it. It costs money and can't be taken back
+follow    watches the notice that was sent. It sends nothing, so run it again whenever live was cut short
 
-live saves when it was sent and which pod leaves in $DAY/spot.env, for week8_check.py.
+Times and pod names go to $DAY/spot.env, for week8_check.py. Exit 0: AWS says the interruption and the experiment
+both completed, and two pods serve again. 1: it failed, or was never sent. 2: unclear, so look and don't send another.
 """
 import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
 MINUTES_LEFT = 20  # the drill and the teardown after it
+LONGEST = 30  # seconds any one command may take
+OVER = ("completed", "stopped", "failed", "cancelled")
+NO_MORE = "Don't send another notice"
 
 
-def out(*cmd):
-    p = subprocess.run(cmd, capture_output=True, text=True)
+class Failed(Exception):
+    pass
+
+
+def now():
+    return time.time()
+
+
+def clock(at):
+    return f"{datetime.fromtimestamp(at, timezone.utc):%H:%M:%S.%f}"[:-3]
+
+
+def out(until, *cmd):
+    """What the command prints. It gets until the deadline, and never more than LONGEST."""
+    name = " ".join(cmd[:3])
+    left = min(until - now(), LONGEST)
+    if left <= 0:
+        raise Failed(f"no time left for {name}")
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        answer, error = p.communicate(timeout=left)
+    except BaseException as why:
+        with suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        if isinstance(why, subprocess.TimeoutExpired):
+            raise Failed(f"{name} did not answer in time") from None
+        raise
     if p.returncode:
-        sys.exit(f"{' '.join(cmd[:3])} failed: {p.stderr.strip()}")
-    return p.stdout.strip()
+        raise Failed(f"{name} failed: {error.strip()}")
+    return answer.strip()
 
 
-def kube(*args):
-    return json.loads(out("kubectl", "--context", os.environ["W7_CTX"], "-n", "week7", "get", *args, "-o", "json"))["items"]
+def read(until, *cmd):
+    try:
+        return json.loads(out(until, *cmd))
+    except ValueError:
+        raise Failed(f"{' '.join(cmd[:3])} did not answer with JSON") from None
 
 
-def account():
-    if out("aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text") != os.environ["W7_ACCOUNT"]:
+def kube(until, *args):
+    return read(until, "kubectl", "--context", os.environ["W7_CTX"], "-n", "week7", "get", *args, "-o", "json")["items"]
+
+
+def teardown(text):
+    try:
+        return datetime.strptime(text or "", "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        sys.exit("W7_STOP_UTC must hold the teardown time, like 2027-01-31T18:45Z")
+
+
+def enough_time(stop):
+    left = int((stop - now()) // 60)
+    if left < MINUTES_LEFT:
+        sys.exit(f"{left} minutes to teardown. The drill needs {MINUTES_LEFT}, so skip it. Nothing sent")
+    return left
+
+
+def account(until):
+    if out(until, "aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text") != os.environ["W7_ACCOUNT"]:
         sys.exit("wrong account")
-    quota = float(out("aws", "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", "L-3819A6DF",
+    quota = float(out(until, "aws", "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", "L-3819A6DF",
                       "--query", "Quota.Value", "--output", "text"))
-    if quota < 12:
+    if not quota >= 12:
         sys.exit(f"GPU Spot quota is {quota:g}. The replacement needs 12, so skip the drill")
 
 
-def eligible():
+def chat_pods(until):
+    """Name to (node, serving, leaving)"""
+    return {p["metadata"]["name"]: (p["spec"].get("nodeName"),
+                                    any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", [])),
+                                    bool(p["metadata"].get("deletionTimestamp")))
+            for p in kube(until, "pods", "-l", "app.kubernetes.io/instance=vllm-chat")}
+
+
+def eligible(until):
     """Instance to pod, for everything the drill could hit. Anything but two serving lab nodes stops it."""
-    tagged = set(out("aws", "ec2", "describe-instances", "--filters", "Name=tag:SpotDrill,Values=llm-w7",
+    tagged = set(out(until, "aws", "ec2", "describe-instances", "--filters", "Name=tag:SpotDrill,Values=llm-w7",
                      "Name=instance-state-name,Values=running", "--query", "Reservations[].Instances[].InstanceId",
                      "--output", "text").split())
-    nodes = {n["spec"]["providerID"].rsplit("/", 1)[-1]: n["metadata"]["name"] for n in kube("nodes", "-l", "workload=gpu")}
+    nodes = {n["spec"]["providerID"].rsplit("/", 1)[-1]: n["metadata"]["name"] for n in kube(until, "nodes", "-l", "workload=gpu")}
     if set(nodes) != tagged:
         sys.exit(f"the tagged instances {sorted(tagged)} are not this cluster's GPU nodes {sorted(nodes)}")
     if len(nodes) != 2:
         sys.exit(f"need two GPU nodes, found {len(nodes)}")
-    ready = {p["spec"].get("nodeName"): p["metadata"]["name"] for p in kube("pods", "-l", "app.kubernetes.io/instance=vllm-chat")
-             if not p["metadata"].get("deletionTimestamp")
-             and any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", []))}
+    ready = {node: pod for pod, (node, serving, leaving) in chat_pods(until).items() if serving and not leaving}
     if set(ready) != set(nodes.values()):
         sys.exit("need one Ready chat pod on each GPU node")
     return {instance: ready[node] for instance, node in nodes.items()}
 
 
-def start(*options):
-    template = out("terraform", "-chdir=terraform", "output", "-raw", "spot_drill_template_id")
-    return ["aws", "fis", "start-experiment", "--experiment-template-id", template, *options, "--query", "experiment.id", "--output", "text"]
+def template(until):
+    return out(until, "terraform", "-chdir=terraform", "output", "-raw", "spot_drill_template_id")
 
 
-def picked(experiment, allowed):
-    """The one instance AWS resolved. Anything else comes back as the reason."""
-    found = json.loads(out("aws", "fis", "list-experiment-resolved-targets", "--experiment-id", experiment))["resolvedTargets"]
-    ids = set(re.findall(r"\bi-[0-9a-f]+\b", json.dumps(found)))
-    if len(found) != 1 or len(ids) != 1:
-        return None, f"AWS resolved {len(found)} targets, not 1"
-    if not ids <= set(allowed):
-        return None, f"AWS picked {ids}, not one of {sorted(allowed)}"
-    return ids.pop(), ""
+def start(until, template_id, *options):
+    experiment = out(until, "aws", "fis", "start-experiment", "--experiment-template-id", template_id, *options,
+                     "--query", "experiment.id", "--output", "text")
+    if not experiment.startswith("EXP"):
+        raise Failed("aws fis start-experiment gave no experiment ID")
+    return experiment
 
 
-def preview(passed, wait, every):
+def status_of(until, experiment):
+    return read(until, "aws", "fis", "get-experiment", "--id", experiment, "--output", "json")["experiment"]
+
+
+def targets_of(until, experiment):
+    found = read(until, "aws", "fis", "list-experiment-resolved-targets", "--experiment-id", experiment, "--output", "json")
+    return [(re.findall(r"\bi-[0-9a-f]+\b", json.dumps(t)) or ["unknown"])[0] for t in found["resolvedTargets"]]
+
+
+def unexpected(targets, nodes):
+    if len(targets) != 1:
+        return f"AWS resolved {len(targets)} targets, not 1"
+    if targets[0] not in nodes:
+        return f"AWS picked {targets[0]}, not one of {sorted(nodes)}"
+    return ""
+
+
+def load(saved):
+    return dict(line.split("=", 1) for line in saved.read_text().split()) if saved.exists() else {}
+
+
+def save(saved, spot):
+    new = saved.with_suffix(".new")
+    new.write_text("".join(f"{k}={v}\n" for k, v in spot.items()))
+    new.replace(saved)
+
+
+def nothing_sent_yet(saved):
+    if saved.exists():
+        sys.exit(f"a notice was already sent, or may have been: {load(saved).get('SPOT_EXPERIMENT', 'no experiment ID')}. "
+                 f"Run follow. {NO_MORE}")
+
+
+def preview(saved, passed, wait, every):
+    nothing_sent_yet(saved)
     passed.unlink(missing_ok=True)
-    account()
-    nodes = eligible()
-    experiment = out(*start("--experiment-options", "actionsMode=skip-all"))
-    deadline = time.monotonic() + wait
-    while True:
-        e = json.loads(out("aws", "fis", "get-experiment", "--id", experiment, "--output", "json"))["experiment"]
-        status = e["state"]["status"]
-        if status in ("completed", "stopped", "failed", "cancelled"):
-            break
-        if time.monotonic() > deadline:
-            sys.exit(f"still {status} after {wait} s. No pass, so no drill")
+    stop = teardown(os.environ.get("W7_STOP_UTC"))
+    enough_time(stop)
+    until = min(now() + wait, stop - MINUTES_LEFT * 60)
+    account(until)
+    template_id, nodes = template(until), eligible(until)
+    experiment = start(until, template_id, "--experiment-options", "actionsMode=skip-all")
+    status = "pending"
+    while status not in OVER:
         time.sleep(every)
+        try:
+            e = status_of(until, experiment)
+        except Failed:
+            if now() < until:
+                raise
+            sys.exit(f"{experiment} did not end in time: still {status}. No pass, so no drill")
+        status = e["state"]["status"]
     mode = e.get("experimentOptions", {}).get("actionsMode")
     actions = {a["state"]["status"] for a in e.get("actions", {}).values()}
     if status != "completed" or mode != "skip-all" or actions != {"skipped"}:
         sys.exit(f"experiment {status}, mode {mode}, actions {sorted(actions)}. No pass, so no drill")
-    target, why = picked(experiment, nodes)
-    if not target:
-        sys.exit(why)
-    passed.write_text(json.dumps(sorted(nodes)))
-    print(f"Dry run passed. AWS picked {nodes[target]}'s node. The real one picks again, from the same two")
+    targets = targets_of(until, experiment)
+    if why := unexpected(targets, nodes):
+        sys.exit(f"{why}. No pass, so no drill")
+    if now() >= until:
+        sys.exit("the dry run did not end in time. No pass, so no drill")
+    passed.write_text(json.dumps(dict(template=template_id, nodes=sorted(nodes))))
+    print(f"Dry run passed. AWS picked {nodes[targets[0]]}'s node. The real one picks again, from the same two")
 
 
-def live(passed, wait, every):
+def live(saved, passed, wait, every):
+    nothing_sent_yet(saved)
     if not passed.exists():
         sys.exit("no dry run has passed: run preview first")
-    stop = datetime.strptime(os.environ.get("W7_STOP_UTC") or sys.exit("W7_STOP_UTC is not set"), "%Y-%m-%dT%H:%MZ")
-    left = (stop.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).total_seconds() / 60
-    if left < MINUTES_LEFT:
-        sys.exit(f"{left:.0f} minutes to teardown. The drill needs {MINUTES_LEFT}, so skip it")
-    account()
-    eligible()
+    stop = teardown(os.environ.get("W7_STOP_UTC"))
+
+    def as_previewed():
+        template_id, nodes = template(stop), eligible(stop)
+        if json.loads(passed.read_text()) != dict(template=template_id, nodes=sorted(nodes)):
+            sys.exit("the template or the nodes changed since the dry run: run preview again")
+        return template_id, nodes
+
+    left = enough_time(stop)
+    account(stop)
+    as_previewed()
     try:
-        typed = input(f"{left:.0f} minutes to teardown. This takes one GPU node away for good.\nType INTERRUPT llm-w7: ")
+        typed = input(f"{left} minutes to teardown. This takes one GPU node away for good.\nType INTERRUPT llm-w7: ")
     except EOFError:
         typed = ""
     if typed != "INTERRUPT llm-w7":
         sys.exit("not approved, nothing sent")
-    command = start()
-    nodes = eligible()
-    if sorted(nodes) != json.loads(passed.read_text()):
-        sys.exit("the nodes changed since the dry run: run preview again")
+    enough_time(stop)
+    template_id, nodes = as_previewed()
+    account(stop)
+    enough_time(stop)
+
     passed.unlink()
-    began = time.time()
-    experiment = out(*command)
-    saved = Path(os.environ["DAY"], "spot.env")
-    lines = [f"SPOT_BEGAN={began:.3f}", f"SPOT_EXPERIMENT={experiment}"]
-    saved.write_text("\n".join(lines) + "\n")
-    deadline = time.monotonic() + wait
-    while True:
-        target, why = picked(experiment, nodes)
-        if target or time.monotonic() > deadline:
-            break
-        time.sleep(every)
-    if not target:
-        sys.exit(f"the notice was sent, but {why}. Look at the experiment")
-    leaving = nodes[target]
-    staying = next(pod for pod in nodes.values() if pod != leaving)
-    saved.write_text("\n".join([*lines, f"LEAVING={leaving}", f"STAYING={staying}"]) + "\n")
-    print(f"{datetime.fromtimestamp(began, timezone.utc):%H:%M:%S} notice sent. {leaving} leaves, {staying} stays")
+    began = now()
+    spot = dict(SPOT_BEGAN=f"{began:.3f}", SPOT_TOKEN=f"llm-w7-{uuid.uuid4()}", SPOT_STOP_UTC=os.environ["W7_STOP_UTC"],
+                SPOT_NODES=",".join(f"{instance}:{pod}" for instance, pod in nodes.items()))
+    save(saved, spot)
+    try:
+        spot["SPOT_EXPERIMENT"] = start(now() + min(wait, LONGEST), template_id, "--client-token", spot["SPOT_TOKEN"])
+    except Failed as why:
+        print(f"{why}. The notice may have been sent. {NO_MORE}. Look for one from {clock(began)} or later:\n"
+              f"aws fis list-experiments --experiment-template-id {template_id}")
+        sys.exit(2)
+    save(saved, spot)
+    print(f"{clock(began)} notice sent: {spot['SPOT_EXPERIMENT']}", flush=True)
+    follow(saved, passed, wait, every)
+
+
+def follow(saved, _passed, wait, every):
+    spot = load(saved)
+    if not spot:
+        sys.exit("no notice was sent: nothing to follow")
+    experiment = spot.get("SPOT_EXPERIMENT")
+    if not experiment:
+        print(f"no experiment ID in {saved}. {NO_MORE}. Find it with aws fis list-experiments and add SPOT_EXPERIMENT=")
+        sys.exit(2)
+    until = min(now() + wait, teardown(spot["SPOT_STOP_UTC"]))
+    nodes = dict(pair.split(":") for pair in spot["SPOT_NODES"].split(","))
+    raw = saved.parent / f"spot-{experiment}.json"
+    evidence = json.loads(raw.read_text()) if raw.exists() else {}
+    drains, over = {}, False
+
+    def ask():
+        found = {}
+        for key, question in dict(experiment=status_of, targets=targets_of).items():
+            try:
+                found[key] = question(until, experiment)
+            except (Failed, LookupError):
+                pass
+        return found
+
+    def note(key, at, text):
+        if key not in spot:
+            spot[key] = f"{at:.3f}"
+            print(f"{clock(at)} {text}", flush=True)
+
+    # AWS is asked on the side: its slow answers must not hide part of the drain.
+    with ThreadPoolExecutor(1) as side:
+        asking, asked = side.submit(ask), now()
+        while True:
+            before = now()
+            try:
+                present = chat_pods(until)
+            except (Failed, LookupError):
+                present = None
+            after = now()
+            for pod, (_, _, leaving) in (present or {}).items():
+                if leaving:
+                    # Seen leaving after the drain began, and before it ended: both times are inside the real drain.
+                    first, _ = drains.get(pod, (after, None))
+                    drains[pod] = first, max(first, before)
+
+            if asking.done():
+                evidence.update(asking.result())
+                if evidence:
+                    raw.write_text(json.dumps(evidence, indent=1))
+                state = evidence.get("experiment", {}).get("state", {})
+                over = state.get("status") in OVER
+                targets = evidence.get("targets", [])
+                if targets and (why := unexpected(targets, nodes)):
+                    sys.exit(f"{why}. Look at {experiment} and at what it hit, now. {NO_MORE}")
+                if targets and "LEAVING" not in spot:
+                    spot["LEAVING"] = nodes[targets[0]]
+                    spot["STAYING"] = next(pod for instance, pod in nodes.items() if instance != targets[0])
+                    print(f"{spot['LEAVING']} leaves, {spot['STAYING']} stays", flush=True)
+                actions = sorted({a["state"]["status"] for a in evidence.get("experiment", {}).get("actions", {}).values()})
+                if over and (state["status"] != "completed" or actions != ["completed"]):
+                    save(saved, spot)
+                    sys.exit(f"{experiment} {state['status']}, interruption {actions}: {state.get('reason', 'no reason given')}. "
+                             f"Investigate. {NO_MORE}")
+                if now() >= asked + every and not (over and targets):
+                    asking, asked = side.submit(ask), now()
+
+            leaving, staying = spot.get("LEAVING"), spot.get("STAYING")
+            gone = False
+            if leaving:
+                if leaving in drains:
+                    first, last = drains[leaving]
+                    note("DRAINING", first, f"{leaving} draining")
+                    spot["DRAINED"] = f"{last:.3f}"
+                gone = present is not None and leaving not in present
+                serving = [pod for pod, (_, ready, going) in (present or {}).items() if ready and not going and pod != leaving]
+                if gone and staying in serving and len(serving) >= 2:
+                    note("RECOVERED", after, f"two ready pods again: {', '.join(sorted(serving))}")
+            save(saved, spot)
+
+            waiting = [what for what, missing in {
+                "AWS to name its target": not leaving,
+                "the experiment to end": not over,
+                f"{leaving} to leave": leaving and not gone,
+                "two ready pods": "RECOVERED" not in spot,
+            }.items() if missing]
+            if not waiting:
+                break
+            if now() + min(every, 0.5) >= until:
+                print(f"{clock(now())} out of time, still waiting for {', '.join(waiting)}. {experiment} is in {saved}. "
+                      f"Investigate, and run follow to go on watching. {NO_MORE}")
+                sys.exit(2)
+            time.sleep(min(every, 0.5))
+
+    if "DRAINING" not in spot:
+        print(f"{experiment} completed, but nobody saw {leaving} drain, so its losses can't be checked. {NO_MORE}")
+        sys.exit(2)
+    print(f"{experiment} completed, and so did its interruption. "
+          f"Notice to recovery: {float(spot['RECOVERED']) - float(spot['SPOT_BEGAN']):.0f} s")
+    sys.exit(0)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_argument("action", choices=["preview", "live", "follow"])
+    cli.add_argument("--wait", type=float, help="seconds: 180 for preview, 900 for the rest. Teardown time always comes first")
+    cli.add_argument("--every", type=float, default=5, help="seconds between two questions to AWS")
+    a = cli.parse_args(argv)
+    saved, passed = (Path(os.environ["DAY"], name) for name in ("spot.env", "spot-preview-passed"))
+    try:
+        globals()[a.action](saved, passed, a.wait or (180 if a.action == "preview" else 900), a.every)
+    except Failed as why:
+        sys.exit(f"{why}. Nothing interrupted")
+    except KeyboardInterrupt:
+        print("\nStopped watching." + (f" A notice may be under way: run follow. {NO_MORE}" if saved.exists() else " Nothing sent"))
+        sys.exit(2)
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    cli.add_argument("action", choices=["preview", "live"])
-    cli.add_argument("--wait", type=float, default=180)
-    cli.add_argument("--every", type=float, default=5)
-    a = cli.parse_args()
-    dict(preview=preview, live=live)[a.action](Path(os.environ["DAY"], "spot-preview-passed"), a.wait, a.every)
+    main()

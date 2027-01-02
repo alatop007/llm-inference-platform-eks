@@ -50,11 +50,24 @@ Then, with `scripts/week8-env.sh` sourced:
 ```bash
 python3 scripts/week8_drill.py preview   # AWS picks a target and does nothing to it
 python3 scripts/week8_drill.py live      # asks first. Costs money, can't be undone
+python3 scripts/week8_drill.py follow    # only if live was cut short. Sends nothing
 ```
 
-AWS picks one tagged instance at random, and picks again on every run. So `live` refuses unless the dry run
-passed, the tagged instances are exactly the two nodes serving `chat`, the quota is 12 and 20 minutes are
-left. It looks at the nodes again after you confirm. A dry run doesn't test the role's permissions.
+AWS picks one tagged instance at random, and picks again on every run. So `live` refuses unless the tagged
+instances are exactly the two nodes serving `chat`, and the dry run passed for those two and this template. After
+you confirm, it checks all of that again, then the account, the quota (12) and the time (20 minutes before
+teardown). A dry run doesn't test the role's permissions.
+
+`live` then watches until AWS says the interruption **and** the experiment completed and two pods serve again. It
+writes the times to `spot.env`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | it worked. Now check for losses |
+| 1 | it failed, or was never sent |
+| 2 | unclear. The experiment ID is saved: investigate, or run `follow` |
+
+It never sends a second notice, even if AWS didn't answer the first time.
 
 ## Was anything lost?
 
@@ -63,8 +76,12 @@ recorded the calls still open. So the load generator logs each call before sendi
 and every answer names the pod that wrote it. The chart sets vLLM's `system_fingerprint` to the pod name.
 
 ```bash
-python3 scripts/week8_check.py loss load.jsonl --began T --ended T --leaving POD --staying POD
+. "$DAY/spot.env"
+python3 scripts/week8_check.py loss load.jsonl --began "$SPOT_BEGAN" --draining "$DRAINING" --drained "$DRAINED" \
+  --recovered "$RECOVERED" --leaving "$LEAVING" --staying "$STAYING" --save verdict.txt
 ```
 
-It says `PASS` only if every call in that window finished, at least one was open on the pod that left, and the
-other pod answered new ones. Missing evidence is `INCONCLUSIVE`, exit code 2.
+Losses count from the notice until two pods are ready again. It says `PASS` only if every call in that window
+finished, at least one was open on the pod when it began to leave, and the other pod answered one sent during the
+drain. Missing evidence is `INCONCLUSIVE`, exit code 2. So is a log with a garbled line, an impossible time or a
+call that ended twice. Times need milliseconds (`date +%s.%3N`): whole seconds hide a failure in the last one.

@@ -1,8 +1,13 @@
 import asyncio
+import fcntl
 import io
 import json
 import os
 import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
@@ -94,3 +99,28 @@ def test_tally_counts_each_ending_and_p95_is_the_slowest_of_a_small_sample():
     rows = [dict(ttft=t, result="ok") for t in (0.1, 0.2, 9.0)] + [
         dict(ttft=0.1, result="cut off"), dict(ttft=None, result="refused 502"), dict(ttft=0.1, result="cancelled")]
     assert tally(rows) == "ok=3 cut_off=1 bad_answer=0 refused=1 cancelled=1 p95_ttft=9.00s"
+
+
+def test_the_log_is_locked_while_it_is_being_written(tmp_path):
+    def locked():
+        with log.open() as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+    app, seen = engine(lambda n: (200, [TEXT, END, DONE], 0.3))
+    log = tmp_path / "log"
+    with serve(app) as url:
+        p = subprocess.Popen([sys.executable, Path(__file__).with_name("week8_load.py"), log, "--at-once", "1", "--url", url])
+        try:
+            for _ in range(100):
+                if seen:
+                    break
+                time.sleep(0.1)
+            assert locked()
+            p.send_signal(signal.SIGINT)
+            assert p.wait(10) == 0 and not locked()
+        finally:
+            p.kill()
+            p.wait()

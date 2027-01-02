@@ -32,6 +32,21 @@ hc() { helm --kube-context "$W7_CTX" "$@"; }
 h() { hc -n week7 "$@"; }
 tfout() { terraform -chdir=terraform output -raw "$1"; }
 
+# The time in milliseconds, like the request log
+stamp() { date +%s.%3N; }
+
+# Points kubectl at llm-w7 and proves it may read what Helm reads. If this fails, nothing after it means anything.
+reconnect() {
+  if [ "$(aws sts get-caller-identity --query Account --output text)" = "$W7_ACCOUNT" ] &&
+    aws eks update-kubeconfig --name llm-w7 --alias "$W7_CTX" --kubeconfig "$KUBECONFIG" > /dev/null &&
+    kc auth can-i list secrets -n kube-system --request-timeout=20s > /dev/null; then
+    echo "kubectl reaches llm-w7"
+  else
+    echo "No access to llm-w7. Stop here: don't read anything into what Helm or kubectl say next" >&2
+    return 1
+  fi
+}
+
 # gpu_deploy chat [more helm flags]
 gpu_deploy() {
   local model=$1

@@ -1,5 +1,6 @@
 """week8-env.sh in both shells, with fake helm and kubectl and a throwaway home."""
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -102,3 +103,23 @@ def test_forwards_all_stop_together(shell, home):
     left = pids.read_text().split()
     assert len(left) == 4  # none came back
     assert not [p for p in left if Path(f"/proc/{p}").exists()]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_stamp_is_as_exact_as_the_request_log(shell, home):
+    out = sh(shell, home, "source scripts/week8-env.sh; stamp")
+    assert re.fullmatch(r"\d{10}\.\d{3}", out.split()[-1]) and abs(float(out.split()[-1]) - time.time()) < 10
+
+
+@pytest.mark.parametrize("account,update,allowed,works", [
+    ("123456789012", 0, 0, True), ("000000000000", 0, 0, False), ("123456789012", 1, 0, False), ("123456789012", 0, 1, False)],
+    ids=["good", "wrong account", "no cluster", "no access"])
+@pytest.mark.parametrize("shell", SHELLS)
+def test_reconnect_proves_access_before_anything_else(shell, home, account, update, allowed, works):
+    tool(home / "bin/aws", f'case "$*" in *get-caller-identity*) echo {account};; *) echo "aws $@" >> "$HOME/calls"; exit {update};; esac\n')
+    tool(home / "bin/kubectl", f'echo "kubectl $@" >> "$HOME/calls"\nexit {allowed}\n')
+    out = sh(shell, home, "source scripts/week8-env.sh; reconnect && echo next-step")
+    assert ("next-step" in out) == works and ("No access" in out) == (not works)
+    if works:
+        calls = (home / "calls").read_text().splitlines()
+        assert "eks update-kubeconfig --name llm-w7" in calls[0] and "--context week7-eks auth can-i list secrets -n kube-system" in calls[1]

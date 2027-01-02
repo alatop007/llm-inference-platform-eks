@@ -3,10 +3,13 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from scripts import week8_drill
 
 ROOT = Path(__file__).resolve().parents[1]
 A, B, OTHER = "i-0aaaaaaaaaaaaaaaa", "i-0bbbbbbbbbbbbbbbb", "i-0cccccccccccccccc"
@@ -26,14 +29,19 @@ def nodes(*ids):
     return json.dumps({"items": [{"metadata": {"name": f"node-{i[2:5]}"}, "spec": {"providerID": f"aws:///us-east-1a/{i}"}} for i in ids]})
 
 
-def pods(*on, ready="True"):
-    return json.dumps({"items": [{"metadata": {"name": f"chat-{i[2:5]}"}, "spec": {"nodeName": f"node-{i[2:5]}"},
+def pods(*on, ready="True", going=()):
+    return json.dumps({"items": [{"metadata": {"name": f"chat-{i[2:5]}", **({"deletionTimestamp": "t"} if i in going else {})},
+                                  "spec": {"nodeName": f"node-{i[2:5]}"},
                                   "status": {"conditions": [{"type": "Ready", "status": ready}]}} for i in on]})
 
 
 GOOD = {"get-caller-identity": "123456789012", "L-3819A6DF": "12.0", "describe-instances": f"{A}\t{B}", "nodes": nodes(A, B), "pods": pods(A, B),
         "start-experiment": "EXP1", "get-experiment": experiment("pending", "pending") + "\n" + experiment("completed"),
         "list-experiment-resolved-targets": resolved(A), "output": "EXT1"}
+# What kubectl says about the pods from the confirmation on, when B's node is taken. live looks twice before sending.
+LEAVES = "\n".join([pods(A, B)] * 3 + [pods(A, B, going=[B])] * 3 + [pods(A), pods(A, OTHER)])
+LIVE = dict(pods=LEAVES, get_experiment=experiment("running", "running", "run-all") + "\n" + experiment("completed", "completed", "run-all"),
+            list_experiment_resolved_targets='{"resolvedTargets": []}\n' + resolved(B))
 
 
 @pytest.fixture
@@ -48,6 +56,7 @@ echo "{tool} $*" >> {tmp_path}/calls
 for word in "$@"; do
   f={answers}/$word
   [[ -f $f ]] || continue
+  if [[ -f $f.slow ]]; then sleep "$(< "$f.slow")"; fi
   head -1 "$f"
   if (( $(wc -l < "$f") > 1 )); then sed -i 1d "$f"; fi
   exit 0
@@ -56,15 +65,19 @@ exit 1
 """)
         (tools / tool).chmod(0o755)
 
-    def run(action, typed="INTERRUPT llm-w7\n", minutes=60, **change):
+    def run(action, typed="INTERRUPT llm-w7\n", minutes=60, slow=None, wait=4, **change):
+        for old in answers.glob("*.slow"):
+            old.unlink()
+        for key, seconds in (slow or {}).items():
+            (answers / f"{key}.slow").write_text(str(seconds))
         for key, value in (GOOD | {k.replace("_", "-"): v for k, v in change.items()}).items():
             (answers / key).unlink(missing_ok=True)
             if value is not None:
                 (answers / key).write_text(value + "\n")
         (tmp_path / "calls").write_text("")
-        env = dict(PATH=f"{tools}:{os.environ['PATH']}", W7_CTX="fake", W7_ACCOUNT="123456789012", AWS_PROFILE="fixture", DAY=str(tmp_path),
+        run.env = env = dict(PATH=f"{tools}:{os.environ['PATH']}", W7_CTX="fake", W7_ACCOUNT="123456789012", AWS_PROFILE="fixture", DAY=str(tmp_path),
                    W7_STOP_UTC=f"{datetime.now(timezone.utc) + timedelta(minutes=minutes):%Y-%m-%dT%H:%MZ}")
-        p = subprocess.run([sys.executable, "scripts/week8_drill.py", action, "--wait", "1", "--every", "0.1"], cwd=ROOT, env=env,
+        p = subprocess.run([sys.executable, "scripts/week8_drill.py", action, "--wait", str(wait), "--every", "0.1"], cwd=ROOT, env=env,
                            input=typed, capture_output=True, text=True, timeout=30)
         calls = (tmp_path / "calls").read_text()
         fired = [c for c in calls.splitlines() if "start-experiment" in c and "skip-all" not in c]
@@ -73,9 +86,26 @@ exit 1
     return run
 
 
+def saved(drill):
+    return dict(line.split("=", 1) for line in (drill.folder / "spot.env").read_text().split())
+
+
 def test_dry_run_interrupts_nothing(drill):
     code, out, fired = drill("preview")
     assert code == 0 and "Dry run passed" in out and not fired, out
+
+
+@pytest.mark.parametrize("what", ["get-experiment", "list-experiment-resolved-targets", "nodes"])
+def test_a_dry_run_that_answers_late_does_not_count(drill, what):
+    began = time.monotonic()
+    code, out, _ = drill("preview", wait=1.5, slow={what: 20})
+    assert code != 0 and "in time" in out and time.monotonic() - began < 6
+    assert not (drill.folder / "spot-preview-passed").exists()
+
+
+def test_a_dry_run_needs_time_for_the_drill_after_it(drill):
+    code, out, _ = drill("preview", minutes=19)
+    assert code != 0 and "minutes to teardown" in out
 
 
 @pytest.mark.parametrize("change,why", [
@@ -117,16 +147,91 @@ def test_neither_runs_unless_two_replicas_sit_on_the_two_tagged_nodes(drill, cha
     assert code != 0 and why in out and not fired, out
 
 
-def test_live_sends_one_notice_and_says_which_pod_leaves(drill):
+def test_live_sends_one_notice_and_times_the_drain(drill):
     assert drill("preview")[0] == 0
-    code, out, fired = drill("live", get_experiment=experiment("running", "running", "run-all"),
-                             list_experiment_resolved_targets='{"resolvedTargets": []}\n' + resolved(B))
+    code, out, fired = drill("live", **LIVE)
     assert code == 0 and len(fired) == 1, out
-    saved = dict(line.split("=", 1) for line in (drill.folder / "spot.env").read_text().split())
-    assert saved["LEAVING"] == "chat-0bb" and saved["STAYING"] == "chat-0aa" and saved["SPOT_EXPERIMENT"] == "EXP1"
-    assert abs(float(saved["SPOT_BEGAN"]) - datetime.now().timestamp()) < 30
-    code, out, fired = drill("live")  # one dry run buys one notice
-    assert code != 0 and not fired
+    got = saved(drill)
+    assert (got["LEAVING"], got["STAYING"], got["SPOT_EXPERIMENT"]) == ("chat-0bb", "chat-0aa", "EXP1")
+    times = [got[k] for k in ("SPOT_BEGAN", "DRAINING", "DRAINED", "RECOVERED")]
+    assert all(len(t.split(".")[1]) == 3 for t in times) and [float(t) for t in times] == sorted(map(float, times))
+    assert abs(float(times[0]) - time.time()) < 30 and float(times[0]) < float(times[1]) < float(times[2])
+    assert json.loads((drill.folder / "spot-EXP1.json").read_text())["targets"] == [B]
+
+
+def test_a_second_notice_is_never_sent(drill):
+    assert drill("preview")[0] == 0 and drill("live", **LIVE)[0] == 0
+    for action in ("preview", "live"):
+        code, out, fired = drill(action)
+        assert code != 0 and "already" in out and "EXP1" in out and not fired
+
+
+@pytest.mark.parametrize("status,action", [("failed", "failed"), ("failed", "completed"), ("completed", "failed"), ("stopped", "stopped"), ("completed", "skipped")])
+def test_live_needs_the_action_and_the_experiment_to_succeed(drill, status, action):
+    assert drill("preview")[0] == 0
+    code, out, fired = drill("live", **LIVE | dict(get_experiment=experiment(status, action, "run-all")))
+    assert code == 1 and len(fired) == 1 and "EXP1" in out and "Don't send another" in out
+    assert saved(drill)["SPOT_EXPERIMENT"] == "EXP1"
+
+
+@pytest.mark.parametrize("change,missing", [
+    (dict(get_experiment=experiment("running", "running", "run-all")), "the experiment to end"),
+    (dict(pods=pods(A, B)), "chat-0bb to leave"),
+    (dict(pods="\n".join([pods(A, B)] * 3 + [pods(A, B, going=[B])] * 3 + [pods(A)])), "two ready pods"),
+    (dict(pods="\n".join([pods(A, B)] * 3 + [pods(A, B, going=[B])] * 3 + [pods(OTHER, "i-0ddddddddddddddddd")])), "two ready pods"),
+    (dict(list_experiment_resolved_targets=resolved()), "AWS to name its target"),
+    (dict(get_experiment=None), "the experiment to end"),
+])
+def test_an_unclear_outcome_keeps_the_experiment_and_sends_nothing_more(drill, change, missing):
+    assert drill("preview")[0] == 0
+    code, out, fired = drill("live", wait=2, **LIVE | change)
+    assert code == 2 and len(fired) == 1 and missing in out and "EXP1" in out and "Don't send another" in out, out
+    assert saved(drill)["SPOT_EXPERIMENT"] == "EXP1"
+
+
+def test_follow_picks_up_where_live_stopped(drill):
+    assert drill("preview")[0] == 0
+    assert drill("live", wait=1, **LIVE | dict(get_experiment=experiment("running", "running", "run-all"), pods=pods(A, B)))[0] == 2
+    began = saved(drill)["SPOT_BEGAN"]
+    code, out, fired = drill("follow", **LIVE)
+    assert code == 0 and not fired, out
+    assert saved(drill)["SPOT_BEGAN"] == began and "RECOVERED" in saved(drill)
+
+
+def test_follow_after_teardown_time_keeps_the_evidence(drill):
+    assert drill("preview")[0] == 0 and drill("live", **LIVE)[0] == 0
+    before = [(drill.folder / name).read_text() for name in ("spot.env", "spot-EXP1.json")]
+    past = before[0].replace(saved(drill)["SPOT_STOP_UTC"], "2027-01-01T00:00Z")
+    (drill.folder / "spot.env").write_text(past)
+    assert drill("follow")[0] == 2
+    assert [(drill.folder / name).read_text() for name in ("spot.env", "spot-EXP1.json")] == [past, before[1]]
+
+
+def test_a_drain_nobody_saw_is_not_a_result(drill):
+    assert drill("preview")[0] == 0
+    code, out, fired = drill("live", **LIVE | dict(pods="\n".join([pods(A, B)] * 3 + [pods(A, OTHER)])))
+    assert code == 2 and len(fired) == 1 and "nobody saw" in out and "DRAINED" not in saved(drill)
+
+
+def test_follow_needs_something_to_follow(drill):
+    code, out, fired = drill("follow")
+    assert code != 0 and "nothing to follow" in out and not fired
+
+
+@pytest.mark.parametrize("slow,answer", [({"start-experiment": 20}, "EXP1"), ({}, None)], ids=["no answer", "an error"])
+def test_a_send_with_no_clear_answer_blocks_another(drill, slow, answer):
+    assert drill("preview")[0] == 0
+    code, out, fired = drill("live", wait=1.5, slow=slow, start_experiment=answer)
+    assert code == 2 and len(fired) == 1 and "may have been sent" in out and "list-experiments" in out
+    assert float(saved(drill)["SPOT_BEGAN"]) > 1.7e9 and saved(drill)["SPOT_TOKEN"] in fired[0]
+    assert drill("preview")[0] != 0
+
+
+@pytest.mark.parametrize("target", [resolved(OTHER), resolved(A, B)])
+def test_an_unexpected_target_stops_with_the_experiment_saved(drill, target):
+    assert drill("preview")[0] == 0
+    code, out, fired = drill("live", **LIVE | dict(list_experiment_resolved_targets=target))
+    assert code == 1 and len(fired) == 1 and "EXP1" in out and "LEAVING" not in saved(drill)
 
 
 def test_live_looks_again_after_the_confirmation(drill):
@@ -148,10 +253,45 @@ def test_live_needs_the_words_and_the_time(drill, more):
     assert code != 0 and not fired
 
 
-@pytest.mark.parametrize("target", [resolved(), resolved(OTHER)])
-def test_a_notice_with_no_clear_target_still_saves_when_it_was_sent(drill, target):
+@pytest.mark.parametrize("change,why", [
+    (dict(get_caller_identity="123456789012\n000000000000"), "account"),
+    ({"L-3819A6DF": "12.0\n8.0"}, "quota"),
+    (dict(pods=pods(A, B) + "\n" + pods(A)), "Ready"),
+    (dict(output="EXT2"), "dry run"),
+], ids=["account", "quota", "replica", "template"])
+def test_everything_is_checked_again_after_the_confirmation(drill, change, why):
     assert drill("preview")[0] == 0
-    code, out, fired = drill("live", list_experiment_resolved_targets=target)
-    assert code != 0 and len(fired) == 1 and "was sent" in out
-    saved = (drill.folder / "spot.env").read_text()
-    assert "SPOT_BEGAN=" in saved and "SPOT_EXPERIMENT=EXP1" in saved and "LEAVING" not in saved
+    code, out, fired = drill("live", **change)
+    assert code != 0 and why in out and not fired, out
+
+
+@pytest.mark.parametrize("slow", ["nothing", "the answer", "the last checks"])
+def test_time_lost_since_the_first_check_can_stop_the_drill(drill, monkeypatch, slow):
+    assert drill("preview")[0] == 0
+    clock, seen, account = [0], [], week8_drill.account
+
+    def answer(_):
+        clock[0] += 41 * 60 * (slow == "the answer")
+        return "INTERRUPT llm-w7"
+
+    def check(until):
+        account(until)
+        seen.append(until)
+        clock[0] += 41 * 60 * (slow == "the last checks" and len(seen) == 2)
+
+    monkeypatch.setattr(week8_drill, "now", lambda: time.time() + clock[0])
+    monkeypatch.setattr(week8_drill, "account", check)
+    monkeypatch.setattr("builtins.input", answer)
+    for key, value in drill.env.items():
+        monkeypatch.setenv(key, value)
+    for key, value in (GOOD | {k.replace("_", "-"): v for k, v in LIVE.items()}).items():
+        (drill.folder / "answers" / key).write_text(value + "\n")
+    (drill.folder / "calls").write_text("")
+    monkeypatch.chdir(ROOT)
+    with pytest.raises(SystemExit) as stopped:
+        week8_drill.main(["live", "--wait", "4", "--every", "0.1"])
+    fired = [c for c in (drill.folder / "calls").read_text().splitlines() if "start-experiment" in c]
+    if slow == "nothing":
+        assert stopped.value.code == 0 and len(fired) == 1
+    else:
+        assert "18 minutes to teardown" in stopped.value.code and not fired
